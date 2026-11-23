@@ -57,6 +57,7 @@ def analyze_company_tna(
             Employee.company_id == company_id,
             Employee.is_active.is_(True),
             SkillAssessment.evidence_status == "Approved",
+            SkillAssessment.assessment_date <= today,
             (
                 SkillAssessment.expiry_date.is_(None)
                 | (SkillAssessment.expiry_date >= today)
@@ -158,6 +159,9 @@ def analyze_company_tna(
             "approved_requirement_count": len(approved_items),
             "pending_requirement_count": len(pending_items),
             "rejected_requirement_count": len(rejected_items),
+            "requirement_coverage": (
+                "configured" if approved_items else "missing"
+            ),
             "note": (
                 "Configured requirements only. Unconfigured skills "
                 "cannot be identified by this rule-based analysis."
@@ -253,6 +257,9 @@ def analyze_company_tna(
             "employee_name": employee.full_name,
             "job_title": employee.job_title,
             "department": department,
+            "requirement_coverage": (
+                "configured" if job_requirements else "missing"
+            ),
             "skills": employee_skill_results,
             "confirmed_skill_gaps": employee_gaps,
             "confirmed_gap_count": len(employee_gaps),
@@ -288,6 +295,20 @@ def analyze_company_tna(
     total_assessments_needed = sum(
         item["assessment_needed_count"] for item in employee_analysis
     )
+    positions_without_requirements = sum(
+        1 for item in position_analysis
+        if item["requirement_coverage"] == "missing"
+    )
+    employees_without_requirements = sum(
+        1 for item in employee_analysis
+        if item["requirement_coverage"] == "missing"
+    )
+    if not employees:
+        analysis_status = "no_data"
+    elif positions_without_requirements or total_assessments_needed:
+        analysis_status = "incomplete"
+    else:
+        analysis_status = "complete"
 
     return {
         "company_id": company_id,
@@ -297,6 +318,9 @@ def analyze_company_tna(
             "positions_analysed": len(position_analysis),
             "confirmed_skill_gaps": total_confirmed_gaps,
             "assessments_needed": total_assessments_needed,
+            "positions_without_approved_requirements": positions_without_requirements,
+            "employees_without_approved_requirements": employees_without_requirements,
+            "analysis_status": analysis_status,
         },
         "position_analysis": position_analysis,
         "employee_analysis": employee_analysis,

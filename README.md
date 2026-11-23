@@ -31,6 +31,17 @@ Manager relationships are company-local and use `manager_internal_id`. Run
 reconciliation; add `--apply` only after reviewing the dry-run output and
 backing up the database.
 
+## Training needs analysis
+
+TNA uses approved position requirements and the latest approved, unexpired
+assessment dated no later than the analysis date. Missing evidence is unknown,
+not a confirmed gap. The analysis reports missing requirement coverage and an
+incomplete status when positions lack approved requirements or assessments.
+Confirmed gaps cover only configured requirements and are not a complete
+measure of employee performance. AI findings and actions are selected from
+backend-generated aggregate facts; free-form claims and new skill suggestions
+are not generated. Recommendations still require human review.
+
 ## Access-token revocation
 
 Logout revokes only the current JWT by its `jti`; tokens without a valid `jti`
@@ -94,22 +105,42 @@ in the preview and retained with the import history.
 
 ## Odoo employee import integration
 
-The Employee Imports page can use Odoo as a read-only additional source.
-Configure these environment variables in the backend `.env` file:
+Training Managers configure one Odoo source per application company from
+**Employee Imports**. The API key is encrypted before it is stored; connection
+responses never return the key. Set these backend environment variables before
+using company-managed connections:
 
 ```dotenv
-ODOO_BASE_URL=http://localhost:8069
-ODOO_DATABASE=odoo_training_test
-ODOO_USERNAME=integration@example.com
-ODOO_API_KEY=generate-this-in-odoo
+ODOO_ALLOWED_HOSTS=localhost:8069,odoo.example.com:443
+ODOO_CREDENTIAL_ENCRYPTION_KEY=<persistent-fernet-key>
 ODOO_API_TIMEOUT=30
 ```
 
-Create a dedicated Odoo integration user, grant read access only to
-`hr.employee`, `hr.department`, `hr.job`, and `res.company`, and generate an
-API key under the Odoo user's Preferences / Account Security / New API Key.
-Never commit the API key. The backend returns configuration status and
-diagnostics only; it does not return or display the key.
+Generate a Fernet key with:
+
+```powershell
+& .\.venv\Scripts\python.exe -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Keep the key in the backend secret store, keep it stable across restarts, and
+back it up securely. Existing encrypted connection credentials cannot be read
+if this key is lost or replaced. `ODOO_ALLOWED_HOSTS` is a server-managed
+allowlist of exact `hostname:port` values; add a company's approved Odoo host
+there before configuring it in the UI. The service rejects unapproved hosts,
+URL credentials, paths, query strings, and redirects. Use HTTPS for remote
+Odoo servers; plain HTTP is accepted only for loopback development.
+
+In the UI, enter the Odoo origin, database, integration username, and API key,
+save the connection, then test it. For Odoo's local test instance, use
+`http://localhost:8069` and add `localhost:8069` to the allowlist. The Odoo
+version is detected from the server rather than assumed.
+
+Create a dedicated Odoo integration user and grant read-only access to
+`hr.employee`, `hr.department`, `hr.job`, and `res.company`. Generate its API
+key under the Odoo user's Preferences / Account Security / New API Key. The
+integration only calls read methods; it does not create, update, or delete
+Odoo records. Odoo company selection and imported records are scoped to the
+authenticated application company's connection and membership.
 
 The connector supports Odoo 17 and 18 through the documented XML-RPC API,
 Odoo 19 and 20 through JSON-2 when available, and XML-RPC fallback where
@@ -120,8 +151,26 @@ expose the external API. Version detection is read-only.
 The Odoo data is fetched in pages, normalized through the existing employee
 column mapping and validation pipeline, and staged as a normal company-scoped
 `ODOO` import batch. Preview does not write Employee records. Explicit
-confirmation is still required. Odoo source database and record IDs are retained
-as batch metadata; employees are not overwritten automatically.
+confirmation is still required. Each source record is identified by its Odoo
+record ID within the company connection. New records are checked against
+company employee IDs and emails to avoid duplicates. Subsequent fetches compare
+source snapshots with previously imported data; changed rows require an
+explicit **Update** or **Keep unchanged** decision. A confirmed update changes
+only mapped, non-empty fields; unmapped and empty source fields retain their
+local values. An existing application's `employee_id` is not overwritten by
+Odoo updates. Archived Odoo employees are marked inactive only when imported
+with archived records included. Employees missing from Odoo are never deleted.
+
+Each fetch and its outcome appear in company-scoped import history, including
+the last confirmed import time and status. Manual fetch is the synchronization
+mechanism; scheduled/background synchronization is not implemented. Automated
+Odoo tests use mocked responses. A real connection must be tested separately
+against the company's Odoo instance and account.
+
+For deployments still using server-managed environment credentials, set
+`ODOO_COMPANY_ID` to the one application company that owns that connection.
+This legacy mode is deliberately restricted to that company; prefer the
+company-specific UI configuration.
 
 For the supplied local test environment, no Docker data or containers need to
 change. Keep `odoo_test`, `odoo_test_db`, `training_db`, and their volumes

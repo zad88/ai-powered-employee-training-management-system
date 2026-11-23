@@ -28,3 +28,4 @@ from backend.app.db.import_issue_correction import ImportIssueCorrection
 from backend.app.db.auth_models import User, UserCompanyRole
 from backend.app.db.user_invitation import UserInvitation, UserManagementAudit
 from backend.app.db.revoked_access_token import RevokedAccessToken
+from backend.app.db.odoo_connection import OdooConnection

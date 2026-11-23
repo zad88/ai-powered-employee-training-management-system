@@ -1,0 +1,82 @@
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from backend.app.agents.tna.context import prepare_safe_tna_context
+from backend.app.agents.tna.nodes import generate_tna_insights
+
+
+def _context():
+    return prepare_safe_tna_context({
+        "analysis_date": "2026-01-01",
+        "summary": {
+            "active_employees": 2,
+            "confirmed_skill_gaps": 1,
+            "assessments_needed": 1,
+            "positions_without_approved_requirements": 1,
+            "employees_without_approved_requirements": 1,
+            "analysis_status": "incomplete",
+        },
+        "employee_analysis": [{"employee_name": "Private Name"}],
+    })
+
+
+def test_tna_agent_returns_only_selected_backend_grounded_findings(monkeypatch):
+    context = _context()
+    prompts = []
+
+    def invoke(prompt):
+        prompts.append(prompt)
+        return SimpleNamespace(content=json.dumps({
+            "finding_ids": ["confirmed_gaps", "requirement_coverage"],
+            "action_ids": ["review_requirements", "review_gaps"],
+        }))
+
+    monkeypatch.setattr(
+        "backend.app.agents.tna.nodes.get_llm",
+        lambda: SimpleNamespace(invoke=invoke),
+    )
+    result = generate_tna_insights({"safe_context": context})
+    assert result["status"] == "insights_generated"
+    insights = result["ai_insights"]
+    assert "1 confirmed skill gaps" in insights["key_findings"][0]["evidence"]
+    assert "Positions without approved requirements: 1." in insights["key_findings"][1]["evidence"]
+    assert "Employees without approved position requirements: 1." in insights["key_findings"][1]["evidence"]
+    assert insights["suggested_skills_for_review"] == []
+    assert "Private Name" not in prompts[0]
+    assert "Private Name" not in json.dumps(insights)
+
+
+@pytest.mark.parametrize("selection", [
+    {"finding_ids": ["Employee Alice is incompetent"], "action_ids": []},
+    {"finding_ids": ["confirmed_gaps"], "action_ids": [], "overall_summary": "Alice failed."},
+    {"finding_ids": [{"finding": "Alice failed"}], "action_ids": []},
+    {"finding_ids": [], "action_ids": ["invented_action"]},
+    {"finding_ids": ["confirmed_gaps", "confirmed_gaps"], "action_ids": []},
+])
+def test_tna_agent_rejects_unsupported_or_malformed_claims(monkeypatch, selection):
+    monkeypatch.setattr(
+        "backend.app.agents.tna.nodes.get_llm",
+        lambda: SimpleNamespace(
+            invoke=lambda prompt: SimpleNamespace(content=json.dumps(selection))
+        ),
+    )
+    result = generate_tna_insights({"safe_context": _context()})
+    assert result["status"] == "failed"
+    assert "ai_insights" not in result
+    assert "Alice" not in result["error"]
+
+
+def test_tna_agent_rejects_action_without_supporting_aggregate(monkeypatch):
+    context = _context()
+    context["summary"]["confirmed_skill_gaps"] = 0
+    monkeypatch.setattr(
+        "backend.app.agents.tna.nodes.get_llm",
+        lambda: SimpleNamespace(invoke=lambda prompt: SimpleNamespace(
+            content='{"finding_ids":[],"action_ids":["review_gaps"]}'
+        )),
+    )
+    result = generate_tna_insights({"safe_context": context})
+    assert result["status"] == "failed"
+    assert "ai_insights" not in result

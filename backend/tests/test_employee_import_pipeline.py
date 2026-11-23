@@ -6,6 +6,7 @@ from pathlib import Path
 import backend.app.db.models
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
+from cryptography.fernet import Fernet
 from openpyxl import Workbook
 import pytest
 from sqlalchemy import create_engine
@@ -40,6 +41,7 @@ TABLE_NAMES = (
     "user_company_roles",
     "import_batches",
     "import_row_issues",
+    "odoo_connections",
 )
 
 
@@ -67,6 +69,8 @@ def _employee(
 @pytest.fixture
 def import_env(monkeypatch, tmp_path):
     monkeypatch.setenv("JWT_SECRET_KEY", "employee-import-test-secret-123456")
+    monkeypatch.setenv("ODOO_COMPANY_ID", "1")
+    monkeypatch.setenv("ODOO_ALLOWED_HOSTS", "localhost:8069")
     monkeypatch.setattr(
         employee_imports_module,
         "IMPORT_STORAGE_ROOT",
@@ -361,6 +365,54 @@ def test_preview_reports_missing_duplicate_and_invalid_manager_records(import_en
         )
 
 
+def test_odoo_empty_fetch_preview_returns_empty_batch(import_env, monkeypatch):
+    client, test_session = import_env
+    config = OdooConfig(
+        "http://localhost:8069",
+        "odoo_training_test",
+        "integration",
+        "test-key",
+        30,
+    )
+
+    class FakeOdooClient:
+        def __init__(self, _config):
+            pass
+
+        def fetch_employees(self, **_kwargs):
+            return {"records": [], "total": 0}
+
+    monkeypatch.setattr(
+        employee_imports_module.OdooConfig,
+        "from_env",
+        classmethod(lambda _cls: config),
+    )
+    monkeypatch.setattr(
+        employee_imports_module,
+        "OdooClient",
+        FakeOdooClient,
+    )
+    monkeypatch.setattr(
+        employee_imports_module,
+        "detect_odoo_version",
+        lambda _config: {"server_version": "19.0"},
+    )
+
+    response = client.post(
+        "/employee-imports/odoo/fetch-preview",
+        headers=_headers(1),
+        json={"column_mapping": None},
+    )
+
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert preview["total_fetched"] == 0
+    assert preview["rows"] == []
+    assert preview["summary"]["total_rows"] == 0
+    with test_session() as db:
+        assert db.query(Employee).filter(Employee.company_id == 1).count() == 1
+
+
 def test_odoo_fetch_preview_uses_pipeline_and_confirmation(import_env, monkeypatch):
     client, test_session = import_env
     config = OdooConfig(
@@ -590,6 +642,144 @@ def test_odoo_fetch_preview_uses_pipeline_and_confirmation(import_env, monkeypat
     )
     assert acknowledged.status_code == 200, acknowledged.text
     assert acknowledged.json()["rows"][0]["source_status"] == "previously_imported"
+
+
+def test_odoo_connection_is_encrypted_and_company_scoped(
+    import_env,
+    monkeypatch,
+):
+    client, test_session = import_env
+    encryption_key = Fernet.generate_key().decode("ascii")
+    monkeypatch.setenv("ODOO_CREDENTIAL_ENCRYPTION_KEY", encryption_key)
+
+    with test_session() as db:
+        legacy_batch = ImportBatch(
+            company_id=1,
+            created_by_user_id=1,
+            source_type="ODOO",
+            entity_type="employee",
+            file_name="legacy-odoo.json",
+            status="Completed",
+            total_rows=1,
+            successful_rows=1,
+            failed_rows=0,
+        )
+        db.add(legacy_batch)
+        db.commit()
+        db.refresh(legacy_batch)
+        employee_imports_module.save_batch_files(
+            company_id=1,
+            batch_id=legacy_batch.id,
+            filename=legacy_batch.file_name,
+            file_content=b"[]",
+            metadata={
+                "odoo_base_url": "http://localhost:8069",
+                "odoo_database": "company_one",
+                "odoo_source_references": ["company_one:100"],
+            },
+        )
+
+    saved = client.put(
+        "/employee-imports/odoo/connection",
+        headers=_headers(1),
+        json={
+            "base_url": "http://localhost:8069",
+            "database": "company_one",
+            "username": "integration",
+            "api_key": "company-one-secret",
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    saved_status = saved.json()
+    assert saved_status["configured"] is True
+    assert saved_status["database"] == "company_one"
+    assert saved_status["api_key_configured"] is True
+    assert saved_status.get("api_key") is None
+    assert saved_status.get("api_key_encrypted") is None
+
+    with test_session() as db:
+        connection = db.query(
+            employee_imports_module.OdooConnection
+        ).filter_by(company_id=1).one()
+        encrypted_key = connection.api_key_encrypted
+        first_version = connection.config_version
+        first_source_namespace = connection.source_namespace
+        assert encrypted_key != "company-one-secret"
+        assert first_source_namespace == "legacy"
+
+    updated = client.put(
+        "/employee-imports/odoo/connection",
+        headers=_headers(1),
+        json={
+            "base_url": "http://localhost:8069",
+            "database": "company_one",
+            "username": "integration",
+            "api_key": "",
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    with test_session() as db:
+        connection = db.query(
+            employee_imports_module.OdooConnection
+        ).filter_by(company_id=1).one()
+        assert connection.api_key_encrypted == encrypted_key
+        assert connection.config_version != first_version
+        assert connection.source_namespace == first_source_namespace
+
+    monkeypatch.setenv(
+        "ODOO_ALLOWED_HOSTS",
+        "localhost:8069,127.0.0.1:8069",
+    )
+    changed_source = client.put(
+        "/employee-imports/odoo/connection",
+        headers=_headers(1),
+        json={
+            "base_url": "http://127.0.0.1:8069",
+            "database": "company_one",
+            "username": "integration",
+            "api_key": "",
+        },
+    )
+    assert changed_source.status_code == 200, changed_source.text
+    with test_session() as db:
+        connection = db.query(
+            employee_imports_module.OdooConnection
+        ).filter_by(company_id=1).one()
+        assert connection.source_namespace != first_source_namespace
+
+    foreign_status = client.get(
+        "/employee-imports/odoo/status",
+        headers=_headers(3, company_id=2),
+    )
+    assert foreign_status.status_code == 200
+    assert foreign_status.json()["configured"] is False
+    assert foreign_status.json().get("database") is None
+
+
+def test_odoo_updates_only_mapped_nonempty_fields():
+    updates = employee_imports_module._odoo_update_values(
+        {
+            "employee_id": "NEW-EXTERNAL-ID",
+            "full_name": "Updated Name",
+            "email": "",
+            "department": None,
+            "manager_id": None,
+            "employment_status": "Archived",
+        },
+        {
+            "employee_id": "employee_id",
+            "full_name": "full_name",
+            "email": "email",
+            "department": "department",
+            "manager_name": "manager_name",
+            "employment_status": "employment_status",
+        },
+    )
+    assert updates == {
+        "full_name": "Updated Name",
+        "employment_status": "Archived",
+        "is_active": False,
+    }
 
 
 def test_training_manager_preview_requires_confirmation_before_writes(import_env):

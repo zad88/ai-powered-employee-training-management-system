@@ -3,6 +3,7 @@ from datetime import date
 
 import pytest
 import requests
+from cryptography.fernet import Fernet
 
 import backend.app.services.odoo_client as odoo_module
 from backend.app.services.employee_import_pipeline import (
@@ -16,6 +17,8 @@ from backend.app.services.odoo_client import (
     OdooJson2Adapter,
     OdooLegacyRpcAdapter,
     OdooUnavailableError,
+    decrypt_odoo_api_key,
+    encrypt_odoo_api_key,
     normalize_odoo_employees,
 )
 
@@ -156,6 +159,7 @@ def test_config_accepts_localhost_http(monkeypatch):
     monkeypatch.setenv("ODOO_USERNAME", "integration")
     monkeypatch.setenv("ODOO_API_KEY", "test-key")
     monkeypatch.setenv("ODOO_API_TIMEOUT", "30")
+    monkeypatch.setenv("ODOO_ALLOWED_HOSTS", "localhost:8069")
     config = OdooConfig.from_env()
     assert config.database == "odoo_training_test"
     assert config.safe_status()["api_key_configured"] is True
@@ -173,8 +177,65 @@ def test_config_rejects_remote_http(monkeypatch):
     monkeypatch.setenv("ODOO_DATABASE", "odoo")
     monkeypatch.setenv("ODOO_USERNAME", "integration")
     monkeypatch.setenv("ODOO_API_KEY", "test-key")
+    monkeypatch.setenv("ODOO_ALLOWED_HOSTS", "odoo.example.test:80")
     with pytest.raises(OdooConfigurationError, match="HTTPS"):
         OdooConfig.from_env()
+
+
+def test_company_config_requires_exact_allowlisted_origin(monkeypatch):
+    monkeypatch.setenv("ODOO_ALLOWED_HOSTS", "odoo.example.test:443")
+    config = OdooConfig.from_company_settings(
+        base_url="https://odoo.example.test",
+        database="company_db",
+        username="integration",
+        api_key="test-key",
+    )
+    assert config.base_url == "https://odoo.example.test"
+
+    with pytest.raises(OdooConfigurationError, match="not in ODOO_ALLOWED_HOSTS"):
+        OdooConfig.from_company_settings(
+            base_url="https://127.0.0.1",
+            database="company_db",
+            username="integration",
+            api_key="test-key",
+        )
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "https://user:password@odoo.example.test",
+        "https://odoo.example.test/admin",
+        "https://odoo.example.test/?next=internal",
+        "https://[invalid",
+    ],
+)
+def test_company_config_rejects_ambiguous_or_credential_urls(
+    monkeypatch,
+    base_url,
+):
+    monkeypatch.setenv("ODOO_ALLOWED_HOSTS", "odoo.example.test:443")
+    with pytest.raises(OdooConfigurationError):
+        OdooConfig.from_company_settings(
+            base_url=base_url,
+            database="company_db",
+            username="integration",
+            api_key="test-key",
+        )
+
+
+def test_api_key_encryption_requires_persistent_key_and_round_trips(monkeypatch):
+    monkeypatch.delenv("ODOO_CREDENTIAL_ENCRYPTION_KEY", raising=False)
+    with pytest.raises(OdooConfigurationError, match="must be configured"):
+        encrypt_odoo_api_key("test-secret")
+
+    monkeypatch.setenv(
+        "ODOO_CREDENTIAL_ENCRYPTION_KEY",
+        Fernet.generate_key().decode("ascii"),
+    )
+    ciphertext = encrypt_odoo_api_key("test-secret")
+    assert ciphertext != "test-secret"
+    assert decrypt_odoo_api_key(ciphertext) == "test-secret"
 
 
 def test_json2_request_construction(monkeypatch):
@@ -207,6 +268,7 @@ def test_json2_request_construction(monkeypatch):
     assert captured["url"].endswith("/json/2/hr.employee/search_read")
     assert captured["headers"]["Authorization"] == "bearer secret-key"
     assert captured["headers"]["X-Odoo-Database"] == "odoo"
+    assert captured["allow_redirects"] is False
     assert captured["json"]["offset"] == 10
     assert captured["json"]["limit"] == 25
     assert records[0]["name"] == "Ahmed Hassan"
@@ -287,6 +349,17 @@ def test_legacy_rpc_authentication_and_request_shape(monkeypatch):
     assert records == [{"id": 101, "name": "Ahmed Hassan"}]
 
 
+def test_legacy_rpc_transports_use_configured_timeouts():
+    http_connection = odoo_module._TimeoutTransport(7).make_connection(
+        "localhost:8069"
+    )
+    https_connection = odoo_module._TimeoutSafeTransport(9).make_connection(
+        "odoo.example.test:443"
+    )
+    assert http_connection.timeout == 7
+    assert https_connection.timeout == 9
+
+
 def test_version_detection_and_unsupported_version(monkeypatch):
     config = OdooConfig(
         "https://odoo.example.test",
@@ -342,6 +415,14 @@ def test_normalization_maps_relationships_and_preserves_source_reference():
     assert rows[0]["_odoo_source_reference"] == (
         "odoo_training_test:101"
     )
+    _, namespaced_rows, _ = normalize_odoo_employees(
+        adapter.records,
+        odoo_database="odoo_training_test",
+        source_namespace="connection-4-revision",
+    )
+    assert namespaced_rows[0]["_odoo_source_reference"] == (
+        "connection-4-revision:101"
+    )
     assert mapping["full_name"] == "full_name"
 
 
@@ -382,3 +463,14 @@ def test_o_auth_empty_optional_fields_do_not_create_fake_values():
     assert rows[0]["manager_name"] is None
     assert rows[0]["employment_status"] == "Archived"
     assert rows[0]["employment_type"] is None
+
+
+def test_normalize_empty_employee_list_has_no_mapping_for_absent_columns():
+    columns, rows, mapping = normalize_odoo_employees(
+        [],
+        odoo_database="odoo_training_test",
+    )
+
+    assert rows == []
+    assert "odoo_create_date" not in columns
+    assert set(mapping).issubset(columns)

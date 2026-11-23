@@ -1,9 +1,11 @@
 import json
+import os
 import shutil
 from collections import Counter
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
+from uuid import uuid4
 
 from fastapi import (
     APIRouter,
@@ -25,6 +27,7 @@ from backend.app.db.employee import Employee
 from backend.app.db.import_batch import ImportBatch
 from backend.app.db.import_row_issue import ImportRowIssue
 from backend.app.db.import_issue_correction import ImportIssueCorrection
+from backend.app.db.odoo_connection import OdooConnection
 from backend.app.services.file_reader import (
     SUPPORTED_EXTENSIONS,
     WorksheetSelectionRequired,
@@ -49,7 +52,9 @@ from backend.app.services.odoo_client import (
     OdooUnavailableError,
     OdooClient,
     OdooConfig,
+    decrypt_odoo_api_key,
     detect_odoo_version,
+    encrypt_odoo_api_key,
     normalize_odoo_employees,
 )
 
@@ -321,6 +326,13 @@ class OdooFetchPreviewRequest(BaseModel):
     column_mapping: dict[str, str | None] | None = None
 
 
+class OdooConnectionRequest(BaseModel):
+    base_url: str = Field(min_length=1, max_length=500)
+    database: str = Field(min_length=1, max_length=255)
+    username: str = Field(min_length=1, max_length=255)
+    api_key: str | None = Field(default=None, max_length=4096)
+
+
 class ImportRowReview(BaseModel):
     row_number: int
     values: dict[str, Any] = Field(default_factory=dict)
@@ -379,6 +391,36 @@ def _odoo_update_employee_ids(
     return employee_ids
 
 
+def _odoo_update_values(
+    data: dict[str, Any],
+    mapping: dict[str, str | None],
+) -> dict[str, Any]:
+    owned_fields = {
+        destination
+        for destination in mapping.values()
+        if destination in EMPLOYEE_FIELDS
+    }
+    if mapping.get("manager_name") == "manager_name":
+        owned_fields.add("manager_id")
+    owned_fields.discard("employee_id")
+
+    values = employee_model_values(data)
+    updates = {
+        field: value
+        for field, value in values.items()
+        if field in owned_fields and value not in (None, "")
+    }
+    if (
+        "employment_status" in owned_fields
+        and data.get("employment_status") not in (None, "")
+    ):
+        updates["is_active"] = (
+            str(data["employment_status"]).strip().casefold()
+            not in {"archived", "inactive", "terminated"}
+        )
+    return updates
+
+
 def _require_training_manager(context: AuthContext) -> None:
     if context.role != "Training Manager":
         raise HTTPException(
@@ -391,7 +433,18 @@ def _assert_odoo_source_is_current(
     config: OdooConfig,
     metadata: dict[str, Any],
     staged_rows: list[dict[str, Any]],
+    *,
+    connection_id: int | None,
+    connection_version: str | None,
 ) -> None:
+    if (
+        metadata.get("odoo_connection_id") != connection_id
+        or metadata.get("odoo_connection_version") != connection_version
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="The Odoo connection changed after preview. Fetch and review the latest data before confirming.",
+        )
     staged_snapshots = metadata.get("odoo_source_snapshots")
     if not isinstance(staged_snapshots, dict):
         raise HTTPException(
@@ -419,6 +472,7 @@ def _assert_odoo_source_is_current(
     _, latest_rows, _ = normalize_odoo_employees(
         fetched["records"],
         odoo_database=config.database,
+        source_namespace=metadata.get("odoo_source_namespace"),
     )
     latest_snapshots = _odoo_snapshots_by_reference(latest_rows)
     if latest_snapshots != staged_snapshots:
@@ -438,6 +492,129 @@ def _safe_odoo_http_error(exc: OdooError) -> HTTPException:
     else:
         status_code = 500
     return HTTPException(status_code=status_code, detail=str(exc))
+
+
+def _company_odoo_config(
+    db: Session,
+    company_id: int,
+    *,
+    lock: bool = False,
+) -> tuple[OdooConnection | None, OdooConfig]:
+    query = db.query(OdooConnection).filter(
+        OdooConnection.company_id == company_id,
+    )
+    if lock:
+        query = query.with_for_update()
+    connection = query.first()
+    if connection is not None:
+        api_key = decrypt_odoo_api_key(connection.api_key_encrypted)
+        config = OdooConfig.from_company_settings(
+            base_url=connection.base_url,
+            database=connection.database,
+            username=connection.username,
+            api_key=api_key,
+        )
+        return connection, config
+
+    legacy_company_id = os.getenv("ODOO_COMPANY_ID", "").strip()
+    if legacy_company_id != str(company_id):
+        raise OdooConfigurationError(
+            "No Odoo connection is configured for this company."
+        )
+    return None, OdooConfig.from_env()
+
+
+def _odoo_source_namespace(
+    connection: OdooConnection | None,
+) -> str | None:
+    if connection is None or connection.source_namespace == "legacy":
+        return None
+    return f"connection-{connection.id}-{connection.source_namespace}"
+
+
+def _has_legacy_odoo_import(
+    db: Session,
+    company_id: int,
+    base_url: str,
+    database: str,
+) -> bool:
+    batches = db.query(ImportBatch).filter(
+        ImportBatch.company_id == company_id,
+        ImportBatch.entity_type == "employee",
+        ImportBatch.source_type == "ODOO",
+        ImportBatch.successful_rows > 0,
+    ).all()
+    legacy_prefix = f"{database}:"
+    for batch in batches:
+        metadata_path = _batch_directory(company_id, batch.id) / "metadata.json"
+        try:
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        references = metadata.get("odoo_source_references", [])
+        if (
+            metadata.get("odoo_base_url") == base_url
+            and metadata.get("odoo_database") == database
+            and isinstance(references, list)
+            and any(
+                isinstance(reference, str)
+                and reference.startswith(legacy_prefix)
+                for reference in references
+            )
+        ):
+            return True
+    return False
+
+
+def _odoo_status_payload(
+    connection: OdooConnection | None,
+    *,
+    company_id: int,
+) -> dict[str, Any]:
+    if connection is None:
+        if os.getenv("ODOO_COMPANY_ID", "").strip() == str(company_id):
+            try:
+                status = OdooConfig.from_env().safe_status()
+            except OdooConfigurationError as exc:
+                return {
+                    "configured": False,
+                    "missing_configuration": str(exc),
+                    "api_key_configured": False,
+                }
+            return {
+                **status,
+                "username": os.getenv("ODOO_USERNAME", "").strip(),
+                "legacy_environment_config": True,
+                "last_tested_at": None,
+                "last_test_status": None,
+                "detected_version": None,
+                "last_sync_at": None,
+                "last_sync_status": None,
+            }
+        return {
+            "configured": False,
+            "api_key_configured": False,
+            "missing_configuration": "Configure an Odoo connection for this company.",
+        }
+    return {
+        "configured": True,
+        "base_url": connection.base_url,
+        "database": connection.database,
+        "username": connection.username,
+        "api_key_configured": bool(connection.api_key_encrypted),
+        "legacy_environment_config": False,
+        "last_tested_at": (
+            connection.last_tested_at.isoformat()
+            if connection.last_tested_at else None
+        ),
+        "last_test_status": connection.last_test_status,
+        "detected_version": connection.detected_version,
+        "last_sync_at": (
+            connection.last_sync_at.isoformat()
+            if connection.last_sync_at else None
+        ),
+        "last_sync_status": connection.last_sync_status,
+    }
 
 
 ODOO_METADATA_COLUMNS = {
@@ -760,37 +937,126 @@ def _apply_odoo_source_conflicts(
 @router.get("/odoo/status")
 def odoo_status(
     context: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
 ):
     if context.role != "Training Manager":
         raise HTTPException(
             status_code=403,
             detail="Only Training Managers may configure Odoo imports.",
         )
+    connection = db.query(OdooConnection).filter(
+        OdooConnection.company_id == context.company_id,
+    ).first()
+    return _odoo_status_payload(connection, company_id=context.company_id)
+
+
+@router.put("/odoo/connection")
+def save_odoo_connection(
+    request: OdooConnectionRequest,
+    context: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    if context.role != "Training Manager":
+        raise HTTPException(
+            status_code=403,
+            detail="Only Training Managers may configure Odoo imports.",
+        )
+
+    connection = db.query(OdooConnection).filter(
+        OdooConnection.company_id == context.company_id,
+    ).first()
+    submitted_key = (request.api_key or "").strip()
     try:
-        config = OdooConfig.from_env()
+        api_key = (
+            submitted_key
+            if submitted_key
+            else decrypt_odoo_api_key(connection.api_key_encrypted)
+            if connection is not None
+            else ""
+        )
+        config = OdooConfig.from_company_settings(
+            base_url=request.base_url,
+            database=request.database,
+            username=request.username,
+            api_key=api_key,
+        )
+        encrypted_key = (
+            encrypt_odoo_api_key(api_key)
+            if submitted_key
+            else connection.api_key_encrypted
+        )
     except OdooConfigurationError as exc:
-        return {
-            "configured": False,
-            "missing_configuration": str(exc),
-            "api_key_configured": False,
-        }
-    status = config.safe_status()
-    return status
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    now = datetime.now(timezone.utc)
+    if connection is None:
+        connection = OdooConnection(
+            company_id=context.company_id,
+            created_by_user_id=context.user.user_id,
+            created_at=now,
+            source_namespace=(
+                "legacy"
+                if _has_legacy_odoo_import(
+                    db,
+                    context.company_id,
+                    config.base_url,
+                    config.database,
+                )
+                else str(uuid4())
+            ),
+        )
+        db.add(connection)
+    elif (
+        connection.base_url != config.base_url
+        or connection.database != config.database
+    ):
+        connection.source_namespace = str(uuid4())
+    connection.base_url = config.base_url
+    connection.database = config.database
+    connection.username = config.username
+    connection.api_key_encrypted = encrypted_key
+    connection.config_version = str(uuid4())
+    connection.detected_version = None
+    connection.last_tested_at = None
+    connection.last_test_status = None
+    connection.updated_at = now
+    db.commit()
+    db.refresh(connection)
+    return _odoo_status_payload(connection, company_id=context.company_id)
 
 
 @router.post("/odoo/test-connection")
 def test_odoo_connection(
     context: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
 ):
     if context.role != "Training Manager":
         raise HTTPException(
             status_code=403,
             detail="Only Training Managers may test Odoo imports.",
         )
+    connection = db.query(OdooConnection).filter(
+        OdooConnection.company_id == context.company_id,
+    ).first()
     try:
-        result = OdooClient().test_connection()
+        configured_connection, config = _company_odoo_config(
+            db,
+            context.company_id,
+        )
+        connection = configured_connection
+        result = OdooClient(config).test_connection()
     except OdooError as exc:
+        if connection is not None:
+            connection.last_tested_at = datetime.now(timezone.utc)
+            connection.last_test_status = "Failed"
+            connection.detected_version = None
+            db.commit()
         raise _safe_odoo_http_error(exc) from exc
+    if connection is not None:
+        connection.last_tested_at = datetime.now(timezone.utc)
+        connection.last_test_status = "Connected"
+        connection.detected_version = result["server_version"]
+        db.commit()
     return {
         "success": result["success"],
         "server_version": result["server_version"],
@@ -806,6 +1072,7 @@ def test_odoo_connection(
 @router.get("/odoo/companies")
 def list_odoo_companies(
     context: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
 ):
     if context.role != "Training Manager":
         raise HTTPException(
@@ -813,7 +1080,8 @@ def list_odoo_companies(
             detail="Only Training Managers may view Odoo companies.",
         )
     try:
-        companies = OdooClient().get_companies()
+        _, config = _company_odoo_config(db, context.company_id)
+        companies = OdooClient(config).get_companies()
     except OdooError as exc:
         raise _safe_odoo_http_error(exc) from exc
     return {"companies": companies}
@@ -839,7 +1107,7 @@ def fetch_odoo_preview(
         )
 
     try:
-        config = OdooConfig.from_env()
+        connection, config = _company_odoo_config(db, effective_company_id)
         client = OdooClient(config)
         fetched = client.fetch_employees(
             include_archived=request.include_archived,
@@ -849,6 +1117,7 @@ def fetch_odoo_preview(
         columns, rows, suggested_mapping = normalize_odoo_employees(
             fetched["records"],
             odoo_database=config.database,
+            source_namespace=_odoo_source_namespace(connection),
         )
         if request.column_mapping is not None:
             unknown_columns = set(request.column_mapping) - set(columns)
@@ -904,6 +1173,11 @@ def fetch_odoo_preview(
         "source_type": "ODOO",
         "odoo_database": config.database,
         "odoo_base_url": config.base_url,
+        "odoo_connection_id": connection.id if connection else None,
+        "odoo_connection_version": (
+            connection.config_version if connection else None
+        ),
+        "odoo_source_namespace": _odoo_source_namespace(connection),
         "odoo_company_id": request.odoo_company_id,
         "odoo_version": None,
         "retrieved_at": retrieved_at,
@@ -1570,12 +1844,21 @@ def confirm_employee_import(
         decisions = _odoo_source_decisions(metadata)
         overrides = _row_overrides(metadata)
         mapping = metadata.get("column_mapping_fields")
+        connection: OdooConnection | None = None
         if batch.source_type == "ODOO":
-            config = OdooConfig.from_env()
+            connection, config = _company_odoo_config(
+                db,
+                effective_company_id,
+                lock=True,
+            )
             _assert_odoo_source_is_current(
                 config,
                 metadata,
                 file_data["rows"],
+                connection_id=connection.id if connection else None,
+                connection_version=(
+                    connection.config_version if connection else None
+                ),
             )
             mapping = _odoo_mapping(
                 mapping or {},
@@ -1651,15 +1934,24 @@ def confirm_employee_import(
                     )
                 employees_to_update.append((employee, row["data"]))
             else:
-                employees_to_insert.append(
-                    Employee(
-                        **employee_model_values(row["data"]),
-                        company_id=effective_company_id,
+                employee_values = employee_model_values(row["data"])
+                if batch.source_type == "ODOO":
+                    employee_values["is_active"] = (
+                        str(row["data"].get("employment_status", "Active"))
+                        .strip()
+                        .casefold()
+                        not in {"archived", "inactive", "terminated"}
                     )
-                )
+                employees_to_insert.append(Employee(
+                    **employee_values,
+                    company_id=effective_company_id,
+                ))
         db.add_all(employees_to_insert)
         for employee, data in employees_to_update:
-            for field, value in employee_model_values(data).items():
+            for field, value in _odoo_update_values(
+                data,
+                mapping or {},
+            ).items():
                 setattr(employee, field, value)
         db.flush()
 
@@ -1784,6 +2076,9 @@ def confirm_employee_import(
         )
         batch.completed_at = datetime.utcnow()
         if batch.source_type == "ODOO":
+            if connection is not None:
+                connection.last_sync_at = datetime.now(timezone.utc)
+                connection.last_sync_status = batch.status
             _, _, metadata_path = _read_batch_metadata(
                 batch,
                 effective_company_id,

@@ -138,8 +138,15 @@ type OdooStatus = {
   configured: boolean;
   base_url?: string;
   database?: string;
+  username?: string;
   api_key_configured?: boolean;
   missing_configuration?: string;
+  legacy_environment_config?: boolean;
+  last_tested_at?: string | null;
+  last_test_status?: string | null;
+  detected_version?: string | null;
+  last_sync_at?: string | null;
+  last_sync_status?: string | null;
 };
 
 type OdooCompany = {
@@ -205,6 +212,13 @@ export default function Home() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [previewPage, setPreviewPage] = useState(0);
   const [odooStatus, setOdooStatus] = useState<OdooStatus | null>(null);
+  const [odooConnectionForm, setOdooConnectionForm] = useState({
+    base_url: "",
+    database: "",
+    username: "",
+    api_key: "",
+  });
+  const [savingOdooConnection, setSavingOdooConnection] = useState(false);
   const [odooTest, setOdooTest] = useState<OdooTestResult | null>(null);
   const [odooCompanies, setOdooCompanies] = useState<OdooCompany[]>([]);
   const [odooCompanyId, setOdooCompanyId] = useState("");
@@ -270,6 +284,12 @@ export default function Home() {
     try {
       const status = await api<OdooStatus>("/api/employee-imports/odoo/status");
       setOdooStatus(status);
+      setOdooConnectionForm((current) => ({
+        ...current,
+        base_url: status.base_url ?? current.base_url,
+        database: status.database ?? current.database,
+        username: status.username ?? current.username,
+      }));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to read Odoo configuration.");
     }
@@ -279,6 +299,31 @@ export default function Home() {
     const timer = window.setTimeout(() => void loadOdooStatus(), 0);
     return () => window.clearTimeout(timer);
   }, [loadOdooStatus]);
+
+  async function saveOdooConnection() {
+    setSavingOdooConnection(true);
+    setError("");
+    setSuccess("");
+    try {
+      const status = await api<OdooStatus>(
+        "/api/employee-imports/odoo/connection",
+        {
+          method: "PUT",
+          body: JSON.stringify({
+            ...odooConnectionForm,
+            api_key: odooConnectionForm.api_key || null,
+          }),
+        }
+      );
+      setOdooStatus(status);
+      setOdooConnectionForm((current) => ({ ...current, api_key: "" }));
+      setSuccess("Company Odoo connection settings saved.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to save Odoo settings.");
+    } finally {
+      setSavingOdooConnection(false);
+    }
+  }
 
   async function testOdooConnection() {
     setOdooLoading(true);
@@ -302,6 +347,7 @@ export default function Home() {
       setError(err instanceof Error ? err.message : "Odoo connection test failed.");
     } finally {
       setOdooLoading(false);
+      await loadOdooStatus();
     }
   }
 
@@ -809,16 +855,94 @@ export default function Home() {
                 <div className="section-heading">
                   <div>
                     <h2>Import from Odoo</h2>
-                    <p>Uses the server-side Odoo environment configuration. API keys are never displayed or stored here.</p>
+                    <p>Configure this company&apos;s read-only Odoo connection. Credentials are encrypted by the backend and never returned to the browser.</p>
                   </div>
                   <button
                     className="button secondary"
                     onClick={() => void testOdooConnection()}
-                    disabled={odooLoading}
+                    disabled={odooLoading || !odooStatus?.configured}
                   >
                     {odooLoading ? "Testing..." : "Test Odoo connection"}
                   </button>
                 </div>
+
+                <form
+                  className="selection-panel"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void saveOdooConnection();
+                  }}
+                >
+                  <div className="field">
+                    <label htmlFor="odoo-base-url">Odoo URL</label>
+                    <input
+                      id="odoo-base-url"
+                      type="url"
+                      value={odooConnectionForm.base_url}
+                      onChange={(event) => setOdooConnectionForm({
+                        ...odooConnectionForm,
+                        base_url: event.target.value,
+                      })}
+                      placeholder="https://odoo.example.com"
+                      required
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="odoo-database">Database</label>
+                    <input
+                      id="odoo-database"
+                      value={odooConnectionForm.database}
+                      onChange={(event) => setOdooConnectionForm({
+                        ...odooConnectionForm,
+                        database: event.target.value,
+                      })}
+                      required
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="odoo-username">Integration username</label>
+                    <input
+                      id="odoo-username"
+                      value={odooConnectionForm.username}
+                      onChange={(event) => setOdooConnectionForm({
+                        ...odooConnectionForm,
+                        username: event.target.value,
+                      })}
+                      required
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="odoo-api-key">API key</label>
+                    <input
+                      id="odoo-api-key"
+                      type="password"
+                      autoComplete="new-password"
+                      value={odooConnectionForm.api_key}
+                      onChange={(event) => setOdooConnectionForm({
+                        ...odooConnectionForm,
+                        api_key: event.target.value,
+                      })}
+                      placeholder={
+                        odooStatus?.legacy_environment_config
+                          ? "Re-enter the key to save this connection"
+                          : odooStatus?.api_key_configured
+                          ? "Leave blank to keep the saved key"
+                          : "Enter the Odoo API key"
+                      }
+                      required={
+                        !odooStatus?.api_key_configured ||
+                        odooStatus.legacy_environment_config === true
+                      }
+                    />
+                  </div>
+                  <button
+                    className="button primary"
+                    type="submit"
+                    disabled={savingOdooConnection || odooLoading}
+                  >
+                    {savingOdooConnection ? "Saving..." : "Save connection"}
+                  </button>
+                </form>
 
                 {odooStatus && (
                   <div className={odooStatus.configured ? "notice" : "alert error"}>
@@ -843,6 +967,21 @@ export default function Home() {
                       {" "}{odooTest.employee_count} matching records available.
                     </p>
                   </div>
+                )}
+                {odooStatus?.last_tested_at && (
+                  <p className="retrieval-meta">
+                    Last connection test: {odooStatus.last_test_status ?? "Unknown"}
+                    {odooStatus.detected_version
+                      ? ` · Odoo ${odooStatus.detected_version}`
+                      : ""}
+                    {" · "}{new Date(odooStatus.last_tested_at).toLocaleString()}
+                  </p>
+                )}
+                {odooStatus?.last_sync_at && (
+                  <p className="retrieval-meta">
+                    Last confirmed import: {odooStatus.last_sync_status ?? "Unknown"}
+                    {" · "}{new Date(odooStatus.last_sync_at).toLocaleString()}
+                  </p>
                 )}
 
                 <div className="selection-panel">

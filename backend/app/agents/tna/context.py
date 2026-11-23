@@ -17,6 +17,7 @@ def prepare_safe_tna_context(tna_analysis: dict[str, Any]) -> dict[str, Any]:
         safe_positions.append({
             "job_title": position.get("job_title"),
             "employee_count": position.get("employee_count", 0),
+            "requirement_coverage": position.get("requirement_coverage"),
             "approved_requirements": [
                 {
                     "skill_name": item.get("skill_name"),
@@ -61,6 +62,13 @@ def prepare_safe_tna_context(tna_analysis: dict[str, Any]) -> dict[str, Any]:
                 "confirmed_skill_gaps", 0
             ),
             "assessments_needed": summary.get("assessments_needed", 0),
+            "positions_without_approved_requirements": summary.get(
+                "positions_without_approved_requirements", 0
+            ),
+            "employees_without_approved_requirements": summary.get(
+                "employees_without_approved_requirements", 0
+            ),
+            "analysis_status": summary.get("analysis_status", "no_data"),
         },
         "positions": safe_positions,
         "departments": safe_departments,
@@ -82,8 +90,8 @@ def prepare_safe_tna_context(tna_analysis: dict[str, Any]) -> dict[str, Any]:
                 "the current rule-based analysis."
             ),
             (
-                "AI-proposed skills are suggestions only and "
-                "require Training Manager review."
+                "The AI selects from verified aggregate findings and actions; "
+                "it does not propose new skills."
             ),
         ],
     }

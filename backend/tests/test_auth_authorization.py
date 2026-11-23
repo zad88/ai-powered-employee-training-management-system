@@ -1,4 +1,5 @@
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 from uuid import uuid4
 
 import backend.app.db.models
@@ -33,6 +34,7 @@ from backend.app.api.session_attendance import (
 from backend.app.api.session_feedback import router as session_feedback_router
 from backend.app.api.skills import router as skills_router
 from backend.app.api.skill_assessments import router as skill_assessments_router
+from backend.app.api.tna import router as tna_router
 from backend.app.api.training_plans import router as training_plans_router
 from backend.app.core.security import (
     JWT_ALGORITHM,
@@ -83,6 +85,7 @@ TABLE_NAMES = (
     "session_feedback",
     "import_batches",
     "import_row_issues",
+    "odoo_connections",
     "training_plans",
     "plan_courses",
 )
@@ -452,6 +455,7 @@ def authorization_env(monkeypatch):
     app.include_router(skills_router, dependencies=guard)
     app.include_router(job_skills_router, dependencies=guard)
     app.include_router(skill_assessments_router, dependencies=guard)
+    app.include_router(tna_router, dependencies=guard)
     app.include_router(course_sessions_router, dependencies=guard)
     app.include_router(training_plans_router, dependencies=guard)
     app.include_router(plan_courses_router, dependencies=guard)
@@ -1560,5 +1564,135 @@ def test_tna_missing_titles_do_not_match_blank_requirements(authorization_env, t
             results = analyze_company_tna(db, 1, employee_ids={12})
         assert results["employee_analysis"][0]["job_title"] == title
         assert results["employee_analysis"][0]["skills"] == []
+        assert results["employee_analysis"][0]["requirement_coverage"] == "missing"
         assert results["summary"]["confirmed_skill_gaps"] == 0
         assert results["summary"]["assessments_needed"] == 0
+        assert results["summary"]["analysis_status"] == "incomplete"
+        assert results["summary"]["employees_without_approved_requirements"] == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "assessment_offset", "expiry_offset"),
+    [
+        ("Pending Review", -1, None),
+        ("Rejected", -1, None),
+        ("Approved", -2, -1),
+        ("Approved", 1, None),
+    ],
+)
+def test_tna_unusable_evidence_is_unknown(
+    authorization_env, status, assessment_offset, expiry_offset
+):
+    _, test_session = authorization_env
+    with test_session() as db:
+        db.get(JobSkill, 1).approval_status = "Approved"
+        assessment = db.get(SkillAssessment, 1)
+        assessment.evidence_status = status
+        assessment.assessment_date = date.today() + timedelta(days=assessment_offset)
+        assessment.expiry_date = (
+            date.today() + timedelta(days=expiry_offset)
+            if expiry_offset is not None else None
+        )
+        db.flush()
+
+        result = analyze_company_tna(db, 1, {12})
+        skill = result["employee_analysis"][0]["skills"][0]
+        assert skill["status"] == "Assessment Needed"
+        assert skill["current_proficiency"] is None
+        assert skill["gap"] is None
+        assert result["summary"]["analysis_status"] == "incomplete"
+        assert result["summary"]["confirmed_skill_gaps"] == 0
+
+
+def test_tna_uses_latest_eligible_assessment_not_future_or_foreign(authorization_env):
+    _, test_session = authorization_env
+    with test_session() as db:
+        db.get(JobSkill, 1).approval_status = "Approved"
+        assessment = db.get(SkillAssessment, 1)
+        assessment.evidence_status = "Approved"
+        assessment.assessment_date = date.today() - timedelta(days=2)
+        assessment.proficiency_level = 1
+        db.add_all([
+            SkillAssessment(
+                assessment_id=50, company_id=1, employee_id=12, skill_id=1,
+                proficiency_level=3, assessment_source="Manager Assessment",
+                evidence_quality="Medium", assessment_date=date.today(),
+                expiry_date=date.today(), evidence_status="Approved",
+            ),
+            SkillAssessment(
+                assessment_id=51, company_id=1, employee_id=12, skill_id=1,
+                proficiency_level=1, assessment_source="Manager Assessment",
+                evidence_quality="Medium",
+                assessment_date=date.today() + timedelta(days=1),
+                evidence_status="Approved",
+            ),
+            SkillAssessment(
+                assessment_id=52, company_id=2, employee_id=12, skill_id=1,
+                proficiency_level=1, assessment_source="Manager Assessment",
+                evidence_quality="Medium", assessment_date=date.today(),
+                evidence_status="Approved",
+            ),
+        ])
+        db.flush()
+
+        result = analyze_company_tna(db, 1, {12})
+        skill = result["employee_analysis"][0]["skills"][0]
+        assert skill["current_proficiency"] == 3
+        assert skill["status"] == "Meets Requirement"
+        assert result["summary"]["analysis_status"] == "complete"
+
+
+def test_tna_missing_requirements_are_explicitly_incomplete(authorization_env):
+    _, test_session = authorization_env
+    with test_session() as db:
+        db.get(JobSkill, 1).approval_status = "Approved"
+        assessment = db.get(SkillAssessment, 1)
+        assessment.evidence_status = "Approved"
+        db.flush()
+        result = analyze_company_tna(db, 1, {12, 13})
+        employees = {row["employee_id"]: row for row in result["employee_analysis"]}
+        positions = {row["job_title"]: row for row in result["position_analysis"]}
+        assert employees[12]["requirement_coverage"] == "configured"
+        assert employees[13]["requirement_coverage"] == "missing"
+        assert employees[13]["skills"] == []
+        assert positions["Executive"]["requirement_coverage"] == "missing"
+        assert result["summary"]["positions_without_approved_requirements"] == 1
+        assert result["summary"]["employees_without_approved_requirements"] == 1
+        assert result["summary"]["analysis_status"] == "incomplete"
+
+        empty = analyze_company_tna(db, 1, set())
+        assert empty["summary"]["analysis_status"] == "no_data"
+
+
+@pytest.mark.parametrize(
+    ("user_id", "expected_ids"),
+    [(1, {10, 11, 12, 14}), (3, {12}), (4, {12})],
+)
+def test_tna_api_scopes_roles_and_excludes_inactive_employees(
+    authorization_env, user_id, expected_ids
+):
+    client, test_session = authorization_env
+    with test_session() as db:
+        db.get(Employee, 13).is_active = False
+        db.commit()
+    response = client.get("/tna/?company_id=1", headers=_headers(user_id))
+    assert response.status_code == 200
+    assert {row["employee_id"] for row in response.json()["employee_analysis"]} == expected_ids
+    foreign = client.get("/tna/?company_id=2", headers=_headers(user_id, 2))
+    assert foreign.status_code == 403
+
+
+def test_tna_ai_endpoint_rejects_unsupported_claims(authorization_env, monkeypatch):
+    client, _ = authorization_env
+    monkeypatch.setattr(
+        "backend.app.agents.tna.nodes.get_llm",
+        lambda: SimpleNamespace(invoke=lambda prompt: SimpleNamespace(
+            content='{"finding_ids":["Employee is unskilled"],"action_ids":[]}'
+        )),
+    )
+    response = client.post("/tna/ai-analysis?company_id=1", headers=_headers(1))
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "failed"
+    assert not result["ai_insights"]
+    assert "Employee is unskilled" not in result["error"]

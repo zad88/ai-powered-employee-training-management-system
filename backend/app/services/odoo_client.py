@@ -1,4 +1,5 @@
 import json
+import http.client
 import os
 import xmlrpc.client
 from dataclasses import dataclass
@@ -6,6 +7,7 @@ from typing import Any, Iterable
 from urllib.parse import urlparse
 
 import requests
+from cryptography.fernet import Fernet, InvalidToken
 
 
 SUPPORTED_MAJOR_VERSIONS = {17, 18, 19, 20}
@@ -33,6 +35,98 @@ class OdooUnavailableError(OdooError):
 
 class OdooFetchError(OdooError):
     pass
+
+
+def _configured_allowed_hosts(*, required: bool) -> set[str]:
+    hosts = {
+        item.strip().casefold().rstrip(".")
+        for item in os.getenv("ODOO_ALLOWED_HOSTS", "").split(",")
+        if item.strip()
+    }
+    if required and not hosts:
+        raise OdooConfigurationError(
+            "ODOO_ALLOWED_HOSTS must list each approved Odoo host and port."
+        )
+    return hosts
+
+
+def validate_odoo_base_url(
+    base_url: str,
+    *,
+    allowed_hosts: set[str] | None = None,
+) -> str:
+    normalized_url = base_url.strip()
+    try:
+        parsed = urlparse(normalized_url)
+    except ValueError as exc:
+        raise OdooConfigurationError(
+            "ODOO_BASE_URL must be a valid HTTP(S) origin."
+        ) from exc
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in {"", "/"}
+        or "?" in normalized_url
+        or "#" in normalized_url
+    ):
+        raise OdooConfigurationError(
+            "ODOO_BASE_URL must be an HTTP(S) origin without credentials, path, query, or fragment."
+        )
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError as exc:
+        raise OdooConfigurationError(
+            "ODOO_BASE_URL contains an invalid port."
+        ) from exc
+
+    hostname = parsed.hostname.casefold().rstrip(".")
+    if parsed.scheme == "http" and hostname not in {
+        "localhost",
+        "127.0.0.1",
+        "::1",
+    }:
+        raise OdooConfigurationError(
+            "Production Odoo connections must use HTTPS."
+        )
+    if allowed_hosts is not None:
+        endpoint = f"{hostname}:{port}"
+        if endpoint not in allowed_hosts:
+            raise OdooConfigurationError(
+                "ODOO_BASE_URL host and port are not in ODOO_ALLOWED_HOSTS."
+            )
+    return f"{parsed.scheme.lower()}://{parsed.netloc}"
+
+
+def encrypt_odoo_api_key(api_key: str) -> str:
+    raw_key = os.getenv("ODOO_CREDENTIAL_ENCRYPTION_KEY", "").strip()
+    if not raw_key:
+        raise OdooConfigurationError(
+            "ODOO_CREDENTIAL_ENCRYPTION_KEY must be configured before saving Odoo credentials."
+        )
+    try:
+        cipher = Fernet(raw_key.encode("ascii"))
+        return cipher.encrypt(api_key.encode("utf-8")).decode("ascii")
+    except (ValueError, UnicodeEncodeError) as exc:
+        raise OdooConfigurationError(
+            "ODOO_CREDENTIAL_ENCRYPTION_KEY is invalid."
+        ) from exc
+
+
+def decrypt_odoo_api_key(encrypted_api_key: str) -> str:
+    raw_key = os.getenv("ODOO_CREDENTIAL_ENCRYPTION_KEY", "").strip()
+    if not raw_key:
+        raise OdooConfigurationError(
+            "ODOO_CREDENTIAL_ENCRYPTION_KEY must be configured to use the saved Odoo connection."
+        )
+    try:
+        cipher = Fernet(raw_key.encode("ascii"))
+        return cipher.decrypt(encrypted_api_key.encode("ascii")).decode("utf-8")
+    except (InvalidToken, ValueError, UnicodeDecodeError) as exc:
+        raise OdooConfigurationError(
+            "The saved Odoo credential cannot be decrypted; verify the configured encryption key."
+        ) from exc
 
 
 @dataclass(frozen=True)
@@ -74,23 +168,50 @@ class OdooConfig:
                 f"Missing Odoo configuration: {', '.join(missing)}."
             )
 
-        parsed = urlparse(base_url)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise OdooConfigurationError(
-                "ODOO_BASE_URL must be a valid HTTP or HTTPS URL."
-            )
-        if parsed.scheme == "http" and not parsed.hostname in {
-            "localhost",
-            "127.0.0.1",
-            "::1",
-        }:
-            raise OdooConfigurationError(
-                "Production Odoo connections must use HTTPS."
-            )
+        base_url = validate_odoo_base_url(
+            base_url,
+            allowed_hosts=_configured_allowed_hosts(required=True),
+        )
         return cls(
             base_url=base_url,
             database=database,
             username=username,
+            api_key=api_key,
+            timeout=timeout,
+        )
+
+    @classmethod
+    def from_company_settings(
+        cls,
+        *,
+        base_url: str,
+        database: str,
+        username: str,
+        api_key: str,
+    ) -> "OdooConfig":
+        try:
+            timeout = float(os.getenv("ODOO_API_TIMEOUT", "30"))
+        except ValueError as exc:
+            raise OdooConfigurationError(
+                "ODOO_API_TIMEOUT must be a number."
+            ) from exc
+        if timeout <= 0 or timeout > 300:
+            raise OdooConfigurationError(
+                "ODOO_API_TIMEOUT must be between 1 and 300 seconds."
+            )
+        allowed_hosts = _configured_allowed_hosts(required=True)
+        normalized_url = validate_odoo_base_url(
+            base_url,
+            allowed_hosts=allowed_hosts,
+        )
+        if not database.strip() or not username.strip() or not api_key:
+            raise OdooConfigurationError(
+                "Odoo database, username, and API key are required."
+            )
+        return cls(
+            base_url=normalized_url,
+            database=database.strip(),
+            username=username.strip(),
             api_key=api_key,
             timeout=timeout,
         )
@@ -105,19 +226,6 @@ class OdooConfig:
 
 
 def _safe_http_error(response: requests.Response) -> str:
-    try:
-        payload = response.json()
-    except ValueError:
-        payload = None
-    if isinstance(payload, dict):
-        message = payload.get("message") or payload.get("error")
-        if isinstance(message, dict):
-            message = message.get("data") or message.get("message")
-        if isinstance(message, str) and message:
-            return message[:500]
-    text = response.text.strip()
-    if text:
-        return text[:500]
     return f"Odoo returned HTTP {response.status_code}."
 
 
@@ -127,7 +235,12 @@ def detect_odoo_version(config: OdooConfig) -> dict[str, Any]:
             f"{config.base_url}/web/webclient/version_info",
             json={},
             timeout=config.timeout,
+            allow_redirects=False,
         )
+        if 300 <= response.status_code < 400:
+            raise OdooUnavailableError(
+                "Odoo redirected the version request; redirects are not accepted."
+            )
         response.raise_for_status()
         payload = response.json()
         result = payload.get("result", payload)
@@ -216,6 +329,7 @@ class OdooJson2Adapter(OdooAdapter):
                 },
                 json=body or {},
                 timeout=self.config.timeout,
+                allow_redirects=False,
             )
         except requests.Timeout as exc:
             raise OdooUnavailableError(
@@ -237,6 +351,10 @@ class OdooJson2Adapter(OdooAdapter):
         if response.status_code == 429:
             raise OdooUnavailableError(
                 "Odoo rate-limited the integration request."
+            )
+        if 300 <= response.status_code < 400:
+            raise OdooUnavailableError(
+                "Odoo redirected the API request; redirects are not accepted."
             )
         if response.status_code >= 400:
             raise OdooFetchError(_safe_http_error(response))
@@ -303,6 +421,28 @@ class OdooJson2Adapter(OdooAdapter):
         return response
 
 
+class _TimeoutTransport(xmlrpc.client.Transport):
+    def __init__(self, timeout: float):
+        super().__init__()
+        self.timeout = timeout
+
+    def make_connection(self, host: str) -> http.client.HTTPConnection:
+        connection = super().make_connection(host)
+        connection.timeout = self.timeout
+        return connection
+
+
+class _TimeoutSafeTransport(xmlrpc.client.SafeTransport):
+    def __init__(self, timeout: float):
+        super().__init__()
+        self.timeout = timeout
+
+    def make_connection(self, host: str) -> http.client.HTTPSConnection:
+        connection = super().make_connection(host)
+        connection.timeout = self.timeout
+        return connection
+
+
 class OdooLegacyRpcAdapter(OdooAdapter):
     name = "XML-RPC"
 
@@ -310,9 +450,15 @@ class OdooLegacyRpcAdapter(OdooAdapter):
         self.config = config
 
     def _server(self, endpoint: str) -> xmlrpc.client.ServerProxy:
+        transport: xmlrpc.client.Transport
+        if self.config.base_url.startswith("https://"):
+            transport = _TimeoutSafeTransport(self.config.timeout)
+        else:
+            transport = _TimeoutTransport(self.config.timeout)
         return xmlrpc.client.ServerProxy(
             f"{self.config.base_url}/xmlrpc/2/{endpoint}",
             allow_none=True,
+            transport=transport,
         )
 
     def _authenticate(self) -> int:
@@ -587,6 +733,7 @@ def normalize_odoo_employees(
     records: Iterable[dict[str, Any]],
     *,
     odoo_database: str,
+    source_namespace: str | None = None,
 ) -> tuple[list[str], list[dict[str, Any]], dict[str, str | None]]:
     columns = [
         "employee_id",
@@ -638,7 +785,11 @@ def normalize_odoo_employees(
         else:
             job_level = None
 
-        source_reference = f"{odoo_database}:{record_id}"
+        source_reference = (
+            f"{source_namespace}:{record_id}"
+            if source_namespace
+            else f"{odoo_database}:{record_id}"
+        )
         row = {
             "employee_id": employee_id,
             "full_name": full_name,
@@ -681,8 +832,9 @@ def normalize_odoo_employees(
         "job_level": "job_level" if any(row["job_level"] for row in rows) else None,
         "_odoo_employee_id_generated": None,
         "_odoo_source_reference": None,
-        "odoo_create_date": None,
     }
+    if "odoo_create_date" in columns:
+        mapping["odoo_create_date"] = None
     if "contract_start_date" in columns:
         mapping["contract_start_date"] = None
     if "odoo_write_date" in columns:
