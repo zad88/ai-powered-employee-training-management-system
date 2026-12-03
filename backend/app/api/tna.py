@@ -7,7 +7,11 @@ from backend.app.api.dependencies import (
     get_auth_context,
     get_db,
 )
-from backend.app.services.tna_service import analyze_company_tna
+from backend.app.db.competency_framework import CompetencyFrameworkVersion
+from backend.app.services.tna_service import (
+    analyze_company_tna,
+    analyze_framework_tna,
+)
 from backend.app.agents.tna.graph import tna_graph
 
 
@@ -20,6 +24,7 @@ router = APIRouter(
 @router.get("/")
 def get_company_tna(
     company_id: int,
+    framework_version_id: int | None = None,
     context: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db)
 ):
@@ -29,6 +34,25 @@ def get_company_tna(
         raise HTTPException(
             status_code=400,
             detail="Company ID must be a positive integer"
+        )
+
+    if framework_version_id is not None:
+        framework = db.query(CompetencyFrameworkVersion).filter(
+            CompetencyFrameworkVersion.id == framework_version_id,
+            CompetencyFrameworkVersion.company_id == company_id,
+        ).first()
+        if framework is None:
+            raise HTTPException(404, "Competency framework version not found.")
+        if framework.status != "Published":
+            raise HTTPException(
+                409,
+                "TNA requires a published competency framework version.",
+            )
+        return analyze_framework_tna(
+            db=db,
+            company_id=company_id,
+            framework_version_id=framework_version_id,
+            employee_ids=allowed_employee_ids(context, db),
         )
 
     return analyze_company_tna(
@@ -41,6 +65,7 @@ def get_company_tna(
 @router.post("/ai-analysis")
 def run_ai_tna_analysis(
     company_id: int,
+    framework_version_id: int | None = None,
     context: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db)
 ):
@@ -53,11 +78,30 @@ def run_ai_tna_analysis(
         )
 
     # Step 1: Run the existing deterministic analysis.
-    analysis = analyze_company_tna(
-        db=db,
-        company_id=company_id,
-        employee_ids=allowed_employee_ids(context, db),
-    )
+    if framework_version_id is not None:
+        framework = db.query(CompetencyFrameworkVersion).filter(
+            CompetencyFrameworkVersion.id == framework_version_id,
+            CompetencyFrameworkVersion.company_id == company_id,
+        ).first()
+        if framework is None:
+            raise HTTPException(404, "Competency framework version not found.")
+        if framework.status != "Published":
+            raise HTTPException(
+                409,
+                "TNA requires a published competency framework version.",
+            )
+        analysis = analyze_framework_tna(
+            db=db,
+            company_id=company_id,
+            framework_version_id=framework_version_id,
+            employee_ids=allowed_employee_ids(context, db),
+        )
+    else:
+        analysis = analyze_company_tna(
+            db=db,
+            company_id=company_id,
+            employee_ids=allowed_employee_ids(context, db),
+        )
 
     # Step 2: Prepare the initial LangGraph state.
     initial_state = {

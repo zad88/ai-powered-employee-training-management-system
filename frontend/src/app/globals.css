@@ -631,7 +631,7 @@ h1 { font-size: 27px; letter-spacing: -.8px; margin: 9px 0 6px; }
   padding: 22px;
 }
 
-.skills-panel-heading, .skills-card-top, .skill-card-footer {
+.skills-panel-heading, .skills-card-top {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -729,38 +729,6 @@ h1 { font-size: 27px; letter-spacing: -.8px; margin: 9px 0 6px; }
   font-size: 12px;
   line-height: 1.7;
   margin: 13px 0;
-}
-
-.skill-alternatives {
-  border-top: 1px solid #f0f1f4;
-  padding-top: 11px;
-  margin-top: 10px;
-  font-size: 10px;
-  line-height: 1.7;
-}
-
-.skill-alternatives strong, .skill-alternatives span { display: block; }
-.skill-alternatives strong { color: #626d80; margin-bottom: 3px; }
-.skill-alternatives span { color: #8791a3; overflow-wrap: anywhere; }
-
-.skill-card-footer {
-  border-top: 1px solid #f0f1f4;
-  margin-top: 13px;
-  padding-top: 12px;
-  font-size: 10px;
-  color: #8791a3;
-}
-
-.esco-linked { color: #18835a; font-weight: 700; }
-.esco-missing { color: #9aa2b0; }
-
-.skill-esco-link {
-  display: inline-block;
-  margin-top: 12px;
-  color: #5145d8;
-  font-size: 11px;
-  font-weight: 700;
-  text-decoration: none;
 }
 
 .skills-message, .skills-error, .skills-empty {
@@ -2127,173 +2095,372 @@ h1 { font-size: 27px; letter-spacing: -.8px; margin: 9px 0 6px; }
   }
 }
 
-.esco-occupations-content {
-  width: 100%;
-}
-
-.esco-occupation-search {
-  align-items: stretch;
-}
-
-.esco-occupation-search .skills-search {
-  min-width: 0;
-  background: #fff;
-}
-
-.esco-occupation-search .button {
-  flex-shrink: 0;
-}
-
-.esco-occupation-grid {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-.esco-occupation-card {
-  width: 100%;
-  background: #fff;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.esco-occupation-meta {
+.framework-content,
+.client-import-content {
   display: grid;
-  gap: 6px;
-  color: #626d80;
-  font-size: 11px;
+  gap: 18px;
+}
+
+.framework-panel {
+  min-width: 0;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #fff;
+}
+
+.framework-panel h2 {
+  margin: 0 0 13px;
+  font-size: 16px;
+}
+
+.framework-panel p {
+  color: var(--muted);
+  font-size: 12px;
   line-height: 1.5;
 }
 
-.esco-alternative-labels {
-  overflow-wrap: anywhere;
-}
-
-.esco-empty {
-  padding: 38px 15px;
-}
-
-.esco-pagination {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 14px;
-  margin-top: 22px;
-  color: #7d879a;
-  font-size: 12px;
-}
-
-.esco-pagination > div {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.esco-pagination button:disabled {
-  cursor: not-allowed;
-  opacity: .5;
-}
-
-.esco-occupation-detail {
-  display: grid;
-  gap: 16px;
-}
-
-.esco-back-button {
-  justify-self: start;
-  background: #fff;
-}
-
-.esco-occupation-summary .skills-panel-heading {
-  align-items: flex-start;
-}
-
-.esco-occupation-summary .skills-panel-heading h2 {
-  margin-top: 8px;
-  font-size: 23px;
-}
-
-.esco-detail-copy {
-  margin-top: 17px;
-}
-
-.esco-detail-copy h3 {
-  margin: 0 0 6px;
-  color: #424b5c;
-  font-size: 12px;
-}
-
-.esco-detail-copy p {
-  margin: 0;
-  color: #7d879a;
-  font-size: 13px;
-  line-height: 1.7;
-  white-space: pre-line;
-}
-
-.esco-detail-identifiers {
+.framework-panel-heading,
+.framework-status,
+.framework-summary,
+.client-import-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 14px;
-  margin-top: 18px;
-  padding-top: 13px;
-  border-top: 1px solid #f0f1f4;
-  color: #8791a3;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.framework-select-label {
+  display: grid;
+  max-width: 520px;
+  gap: 7px;
+  color: #657087;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.framework-select-label select,
+.framework-assessment-actions select {
+  min-width: 180px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 9px;
+  background: #fff;
+  color: var(--foreground);
+}
+
+.framework-assessment-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(230px, .7fr);
+  gap: 16px;
+  padding: 16px 0;
+  border-top: 1px solid var(--border);
+}
+
+.framework-assessment-row > div:first-child {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+}
+
+.framework-assessment-row strong {
+  color: var(--foreground);
+}
+
+.framework-assessment-row span,
+.framework-assessment-row small {
+  color: #657087;
   font-size: 11px;
 }
 
-.esco-detail-identifiers a {
-  color: #5145d8;
-  font-weight: 700;
-  text-decoration: none;
+.framework-assessment-actions {
+  display: grid;
+  align-content: start;
+  gap: 8px;
 }
 
-.esco-skill-groups {
+.framework-topic-evidence {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.framework-topic-evidence textarea,
+.framework-assessment-actions textarea {
+  width: 100%;
+  min-height: 55px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 9px;
+  color: var(--foreground);
+  font: inherit;
+}
+
+.framework-assessment-actions .secondary {
+  background: #fff;
+  color: #535f75;
+  border: 1px solid var(--border);
+}
+
+.tna-framework-select {
+  display: grid;
+  width: min(100%, 520px);
+  gap: 7px;
+  color: #657087;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.tna-framework-select select {
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 10px;
+  background: #fff;
+  color: var(--foreground);
+}
+
+.framework-status,
+.framework-summary {
+  justify-content: flex-start;
+  padding-top: 13px;
+  color: #657087;
+  font-size: 12px;
+}
+
+.framework-status span:first-child {
+  color: var(--primary);
+  font-weight: 700;
+}
+
+.framework-grid,
+.client-import-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: start;
   gap: 16px;
 }
 
-.esco-associated-skills {
+.framework-summary-grid {
   display: grid;
-  gap: 11px;
-  margin-top: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+  gap: 12px;
 }
 
-.esco-associated-skill h3 {
+.framework-summary-card {
+  display: grid;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+}
+
+.framework-summary-card span {
+  color: #657087;
+  font-size: 11px;
+}
+
+.framework-summary-card strong {
+  color: var(--foreground);
+  font-size: 22px;
+}
+
+.framework-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  align-items: end;
+  gap: 12px;
+  margin: 12px 0 18px;
+}
+
+.framework-form label,
+.client-import-upload label,
+.client-import-editor > label {
+  display: grid;
+  gap: 6px;
+  color: #657087;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.framework-form input,
+.framework-form select,
+.framework-form textarea,
+.framework-panel-heading select,
+.client-import-upload input,
+.client-import-upload select,
+.client-import-editor textarea {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 9px;
+  background: #fff;
+  color: var(--foreground);
+}
+
+.framework-form textarea,
+.client-import-editor textarea {
+  min-height: 75px;
+  resize: vertical;
+}
+
+.framework-form button,
+.framework-panel button,
+.client-import-upload button,
+.client-import-actions button,
+.client-import-grid > section > .framework-panel-heading button {
+  border: 0;
+  border-radius: 7px;
+  padding: 10px 13px;
+  background: var(--primary);
+  color: #fff;
+  font-weight: 700;
+}
+
+.framework-form .framework-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.framework-checkbox input {
+  width: auto;
+}
+
+.framework-item {
+  display: grid;
+  gap: 5px;
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+  color: #59647a;
+  font-size: 12px;
+}
+
+.framework-item strong {
+  color: var(--foreground);
+}
+
+.framework-item ul {
   margin: 0;
-  color: #252c3b;
-  font-size: 14px;
+  padding-left: 18px;
+  line-height: 1.7;
 }
 
-.esco-associated-skill .skill-description {
-  min-height: 0;
+.framework-item b,
+.framework-note {
+  color: #986d18;
 }
 
-.esco-skill-uri {
+.framework-list {
+  max-height: 420px;
+  overflow: auto;
+}
+
+.framework-alert {
+  border-radius: 8px;
+  padding: 11px 14px;
+  font-size: 12px;
+}
+
+.framework-alert.error {
+  color: #a9443b;
+  background: #fff0ef;
+  border: 1px solid #f6d6d3;
+}
+
+.framework-alert.success {
+  color: #16794f;
+  background: #e9f9f1;
+  border: 1px solid #ccebdc;
+}
+
+.framework-message {
+  color: var(--muted);
+  padding: 12px 0;
+}
+
+.client-import-warning {
+  display: grid;
+  gap: 5px;
+  padding: 14px 16px;
+  border: 1px solid #f0dfb8;
+  border-radius: 9px;
+  background: #fff9ec;
+  color: #7d5f1c;
+  font-size: 12px;
+}
+
+.client-import-upload {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  align-items: end;
+  gap: 12px;
+}
+
+.client-import-grid {
+  grid-template-columns: minmax(230px, .75fr) minmax(280px, 1.25fr);
+}
+
+.client-import-batch,
+.client-import-row {
+  display: grid;
+  width: 100%;
+  gap: 5px;
+  margin-top: 8px;
+  padding: 12px;
+  border: 1px solid var(--border) !important;
+  border-radius: 8px !important;
+  background: #fff !important;
+  color: #657087 !important;
+  text-align: left;
+}
+
+.client-import-batch strong,
+.client-import-row span {
+  color: var(--foreground);
+}
+
+.client-import-batch.selected,
+.client-import-row.selected {
+  border-color: #928bea !important;
+  background: #f5f4ff !important;
+}
+
+.client-import-editor details {
+  margin: 12px 0;
+  color: #657087;
+}
+
+.client-import-editor pre {
+  max-height: 250px;
+  overflow: auto;
+  padding: 12px;
+  border-radius: 8px;
+  background: #f7f8fb;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 900px) {
-  .esco-occupation-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+.client-import-actions {
+  justify-content: flex-start;
+  margin-top: 12px;
 }
 
-@media (max-width: 700px) {
-  .esco-occupation-grid,
-  .esco-skill-groups {
+.client-import-actions .secondary {
+  border: 1px solid var(--border);
+  background: #fff;
+  color: #657087;
+}
+
+@media (max-width: 800px) {
+  .framework-grid,
+  .client-import-grid {
     grid-template-columns: 1fr;
   }
 
-  .esco-pagination {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
-  .esco-pagination > div {
-    width: 100%;
-    justify-content: space-between;
+  .framework-assessment-row {
+    grid-template-columns: 1fr;
   }
 }

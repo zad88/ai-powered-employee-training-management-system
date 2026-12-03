@@ -190,8 +190,20 @@ def _raw_excel_headers(
             worksheet.iter_rows(min_row=1, max_row=1, values_only=True),
             (),
         )
-        return list(first_row)
-    return workbook.book.sheet_by_name(sheet_name).row_values(0)
+        raw_columns = list(first_row)
+    else:
+        raw_columns = workbook.book.sheet_by_name(sheet_name).row_values(0)
+
+    while raw_columns:
+        last = raw_columns[-1]
+        if last is None or (isinstance(last, str) and not last.strip()):
+            raw_columns.pop()
+            continue
+        if not isinstance(last, str) and pd.isna(last):
+            raw_columns.pop()
+            continue
+        break
+    return raw_columns
 
 
 def parse_excel_file(
@@ -229,6 +241,13 @@ def parse_excel_file(
             _raw_excel_headers(workbook, engine, selected_sheet)
         )
         dataframe = workbook.parse(sheet_name=selected_sheet)
+        if dataframe.shape[1] > len(columns):
+            unheaded_data = dataframe.iloc[:, len(columns):]
+            if unheaded_data.notna().any().any():
+                raise ValueError(
+                    "The file contains values under columns without a header."
+                )
+            dataframe = dataframe.iloc[:, :len(columns)]
     except WorksheetSelectionRequired:
         raise
     except ValueError:

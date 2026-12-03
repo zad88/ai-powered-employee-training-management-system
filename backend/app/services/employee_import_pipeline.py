@@ -174,37 +174,31 @@ def _normalize_row_values(
 ) -> None:
     for row in rows:
         data = row["data"]
-        employee_id = data.get("employee_id")
-        if isinstance(employee_id, bool):
-            _add_row_error(
-                row,
-                errors,
-                field="employee_id",
-                error_type="invalid_value",
-                message="Employee ID must be text or a number, not a boolean.",
-                raw_value=employee_id,
-            )
-        elif isinstance(employee_id, float) and employee_id.is_integer():
-            data["employee_id"] = str(int(employee_id))
-        elif employee_id is not None:
-            data["employee_id"] = str(employee_id).strip()
-
         for field, maximum_length in STRING_FIELD_LIMITS.items():
             value = data.get(field)
             if value is None:
                 continue
             if field == "employee_id" or field == "manager_id":
-                if isinstance(value, bool):
-                    _add_row_error(
-                        row,
-                        errors,
-                        field=field,
-                        error_type="invalid_value",
-                        message=f"'{field}' must be text or a number.",
-                        raw_value=value,
+                if not isinstance(value, str):
+                    already_invalid = any(
+                        error.get("field") == field
+                        and error.get("type") == "invalid_value"
+                        for error in row["errors"]
                     )
+                    if not already_invalid:
+                        _add_row_error(
+                            row,
+                            errors,
+                            field=field,
+                            error_type="invalid_value",
+                            message=(
+                                f"'{field}' must be text. Numeric identifiers "
+                                "may have lost leading zeros."
+                            ),
+                            raw_value=value,
+                        )
                     continue
-                value = str(value).strip()
+                value = value.strip()
                 data[field] = value or None
             elif not isinstance(value, str):
                 _add_row_error(

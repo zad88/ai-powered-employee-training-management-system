@@ -265,6 +265,26 @@ def test_rejects_duplicate_excel_headers(import_env):
         read_tabular_file(content.getvalue(), "duplicate-headers.xlsx")
 
 
+def test_excel_parser_ignores_only_empty_trailing_unheaded_columns(import_env):
+    workbook = Workbook()
+    worksheet = workbook.active
+    worksheet.append(["course_title", "duration"])
+    worksheet.append(["Embedded C", 16])
+    worksheet["D1"] = ""
+    empty_content = BytesIO()
+    workbook.save(empty_content)
+
+    parsed = read_tabular_file(empty_content.getvalue(), "catalogue.xlsx")
+    assert parsed["columns"] == ["course_title", "duration"]
+    assert parsed["rows"] == [{"course_title": "Embedded C", "duration": 16}]
+
+    worksheet["D2"] = "unmapped value"
+    populated_content = BytesIO()
+    workbook.save(populated_content)
+    with pytest.raises(ValueError, match="columns without a header"):
+        read_tabular_file(populated_content.getvalue(), "catalogue.xlsx")
+
+
 @pytest.mark.parametrize(
     ("content", "filename"),
     [
@@ -363,6 +383,115 @@ def test_preview_reports_missing_duplicate_and_invalid_manager_records(import_en
             and error["raw_value"] == "SELF"
             for error in reporting_cycle["errors"]
         )
+
+
+def test_preview_requires_text_identifiers_and_preserves_leading_zeros(import_env):
+    _, test_session = import_env
+    columns = [
+        "employee_id",
+        "full_name",
+        "email",
+        "job_title",
+        "department",
+        "employment_status",
+        "hire_date",
+        "job_level",
+        "employment_type",
+        "manager_id",
+    ]
+    mapping = {column: column for column in columns}
+
+    numeric_record = _employee_record("placeholder")
+    numeric_record["employee_id"] = 123
+    leading_zero_record = _employee_record("000123")
+
+    with test_session() as db:
+        preview = build_employee_import_preview(
+            db,
+            1,
+            columns,
+            [numeric_record, leading_zero_record],
+            mapping,
+        )
+
+    numeric_id_error = next(
+        error
+        for error in preview["errors"]
+        if error["field"] == "employee_id"
+        and error["row_number"] == 2
+    )
+    assert numeric_id_error["type"] == "invalid_value"
+    assert numeric_id_error["raw_value"] == 123
+    assert preview["rows"][0]["data"]["employee_id"] == 123
+    assert preview["rows"][0]["importable"] is False
+    assert preview["rows"][1]["data"]["employee_id"] == "000123"
+    assert preview["rows"][1]["importable"] is True
+
+
+def test_preview_rejects_numeric_manager_id_and_preserves_raw_value(import_env):
+    _, test_session = import_env
+    numeric_manager_record = _employee_record("EMPLOYEE-1")
+    numeric_manager_record["manager_id"] = 123
+    columns = list(numeric_manager_record)
+    mapping = {column: column for column in columns}
+
+    with test_session() as db:
+        preview = build_employee_import_preview(
+            db,
+            1,
+            columns,
+            [numeric_manager_record],
+            mapping,
+        )
+
+    manager_id_error = next(
+        error
+        for error in preview["errors"]
+        if error["field"] == "manager_id"
+        and error["row_number"] == 2
+    )
+    assert manager_id_error["type"] == "invalid_value"
+    assert manager_id_error["raw_value"] == 123
+    assert preview["rows"][0]["data"]["manager_id"] == 123
+    assert preview["rows"][0]["importable"] is False
+
+
+def test_excel_numeric_identifier_format_is_not_reconstructed(import_env):
+    _, test_session = import_env
+    numeric_record = _employee_record("placeholder")
+    numeric_record["employee_id"] = 123
+    columns = list(numeric_record)
+
+    workbook = Workbook()
+    worksheet = workbook.active
+    worksheet.append(columns)
+    worksheet.append([numeric_record[column] for column in columns])
+    worksheet["A2"].number_format = "000000"
+    contents = BytesIO()
+    workbook.save(contents)
+
+    parsed = read_tabular_file(contents.getvalue(), "employee-ids.xlsx")
+    assert parsed["rows"][0]["employee_id"] == 123
+
+    mapping = {column: column for column in parsed["columns"]}
+    with test_session() as db:
+        preview = build_employee_import_preview(
+            db,
+            1,
+            parsed["columns"],
+            parsed["rows"],
+            mapping,
+        )
+
+    numeric_id_error = next(
+        error
+        for error in preview["errors"]
+        if error["field"] == "employee_id"
+        and error["row_number"] == 2
+    )
+    assert numeric_id_error["raw_value"] == 123
+    assert preview["rows"][0]["data"]["employee_id"] == 123
+    assert preview["rows"][0]["importable"] is False
 
 
 def test_odoo_empty_fetch_preview_returns_empty_batch(import_env, monkeypatch):

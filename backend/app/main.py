@@ -5,18 +5,21 @@ from backend.app.api.dependencies import authorize_business_request
 from backend.app.api.auth import router as auth_router
 from backend.app.api.tna import router as tna_router
 from backend.app.api.employee_imports import router as employee_imports_router
+from backend.app.api.client_imports import router as client_imports_router
 from backend.app.api.skill_assessments import router as skill_assessments_router
+from backend.app.api.competency_frameworks import (
+    router as competency_frameworks_router,
+)
 from backend.app.api.health import router as health_router
 from backend.app.api.employees import router as employees_router
 from backend.app.api.skills import router as skills_router
 from backend.app.api.job_skills import router as job_skills_router
-from backend.app.api.esco_occupations import router as esco_occupations_router
-from backend.app.api.company_esco_mappings import router as company_esco_mappings_router
 from backend.app.api.user_management import (
     router as user_management_router,
     public_router as invitation_router,
 )
 from backend.app.api.courses import router as courses_router
+from backend.app.api.course_certificates import router as course_certificates_router
 from backend.app.api.course_skills import router as course_skills_router
 from backend.app.api.course_sessions import router as course_sessions_router
 from backend.app.api.training_plans import router as training_plans_router
@@ -50,12 +53,12 @@ app.include_router(tna_router, dependencies=business_auth)
 app.include_router(employees_router, dependencies=business_auth)
 app.include_router(skills_router, dependencies=business_auth)
 app.include_router(job_skills_router, dependencies=business_auth)
-app.include_router(esco_occupations_router, dependencies=business_auth)
-app.include_router(company_esco_mappings_router, dependencies=business_auth)
 app.include_router(user_management_router, dependencies=business_auth)
 app.include_router(courses_router, dependencies=business_auth)
+app.include_router(course_certificates_router, dependencies=business_auth)
 app.include_router(course_skills_router, dependencies=business_auth)
 app.include_router(skill_assessments_router, dependencies=business_auth)
+app.include_router(competency_frameworks_router, dependencies=business_auth)
 app.include_router(course_sessions_router, dependencies=business_auth)
 app.include_router(training_plans_router, dependencies=business_auth)
 app.include_router(plan_courses_router, dependencies=business_auth)
@@ -64,3 +67,4 @@ app.include_router(session_attendance_router, dependencies=business_auth)
 app.include_router(session_feedback_router, dependencies=business_auth)
 app.include_router(enrollment_assessments_router, dependencies=business_auth)
 app.include_router(employee_imports_router, dependencies=business_auth)
+app.include_router(client_imports_router, dependencies=business_auth)

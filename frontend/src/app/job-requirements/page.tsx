@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { authenticatedFetch } from "../../lib/api";
 import { useAuth } from "../../components/auth-provider";
-import { EscoJobSkillReview } from "../../components/esco-job-skill-review";
 
 type Skill = {
   skill_id: number;
@@ -16,8 +15,10 @@ type Requirement = {
   id: number;
   company_id: number;
   job_title: string;
-  skill_id: number;
-  required_proficiency: number;
+  skill_id: number | null;
+  required_proficiency: number | null;
+  competency_id: number | null;
+  required_level_id: number | null;
   importance: string;
   approval_status: "Pending" | "Approved" | "Rejected";
   approved_by: number | null;
@@ -30,6 +31,18 @@ type Position = {
 
 type TNAData = {
   position_analysis: Position[];
+};
+
+type FrameworkVersion = { id: number; framework_name: string; version_label: string; status: string };
+type FrameworkDetail = {
+  scales: Array<{ id: number; levels: Array<{ id: number; level_code: string; scale_id: number }> }>;
+  competencies: Array<{
+    id: number;
+    scale_id: number;
+    competency_name: string;
+    competency_kind: string;
+    category: string | null;
+  }>;
 };
 
 async function apiRequest<T>(url: string, options?: RequestInit): Promise<T> {
@@ -82,6 +95,9 @@ function JobRequirementsContent() {
   const [requirements, setRequirements] = useState<Requirement[]>([]);
   const [skills, setSkills] = useState<Skill[]>([]);
   const [positions, setPositions] = useState<Position[]>([]);
+  const [frameworks, setFrameworks] = useState<FrameworkVersion[]>([]);
+  const [frameworkId, setFrameworkId] = useState("");
+  const [frameworkDetail, setFrameworkDetail] = useState<FrameworkDetail | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -94,6 +110,9 @@ function JobRequirementsContent() {
 
   const [jobTitle, setJobTitle] = useState("");
   const [skillId, setSkillId] = useState("");
+  const [requirementKind, setRequirementKind] = useState<"legacy" | "framework">("framework");
+  const [competencyId, setCompetencyId] = useState("");
+  const [requiredLevelId, setRequiredLevelId] = useState("");
   const [proficiency, setProficiency] = useState("3");
   const [importance, setImportance] = useState("Medium");
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -103,16 +122,24 @@ function JobRequirementsContent() {
     setError("");
 
     try {
-      const [requirementData, skillData, tnaData] =
+      const [requirementData, skillData, tnaData, frameworkData] =
         await Promise.all([
           apiRequest<Requirement[]>("/api/job-skills"),
           apiRequest<Skill[]>("/api/skills"),
           apiRequest<TNAData>("/api/tna"),
+          apiRequest<FrameworkVersion[]>("/api/competency-frameworks/"),
         ]);
 
       setRequirements(requirementData);
       setSkills(skillData);
       setPositions(tnaData.position_analysis);
+      const publishedFrameworks = frameworkData.filter((item) => item.status === "Published");
+      setFrameworks(publishedFrameworks);
+      setFrameworkId((current) =>
+        publishedFrameworks.some((item) => String(item.id) === current)
+          ? current
+          : String(publishedFrameworks[0]?.id ?? ""),
+      );
 
       if (!jobTitle && tnaData.position_analysis?.length) {
         setJobTitle(tnaData.position_analysis[0].job_title);
@@ -131,6 +158,29 @@ function JobRequirementsContent() {
   }, [jobTitle, skillId]);
 
   useEffect(() => {
+    if (!frameworkId) {
+      const timer = window.setTimeout(() => setFrameworkDetail(null), 0);
+      return () => window.clearTimeout(timer);
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void apiRequest<FrameworkDetail>(`/api/competency-frameworks/${frameworkId}`)
+        .then((result) => {
+          if (active) setFrameworkDetail(result);
+        })
+        .catch((reason: unknown) => {
+          if (active) {
+            setError(reason instanceof Error ? reason.message : "Unable to load framework competencies.");
+          }
+        });
+    }, 0);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [frameworkId]);
+
+  useEffect(() => {
     const timer = window.setTimeout(() => void loadData(), 0);
     return () => window.clearTimeout(timer);
   }, [loadData]);
@@ -139,6 +189,22 @@ function JobRequirementsContent() {
     () => new Map(skills.map((skill) => [skill.skill_id, skill])),
     [skills]
   );
+  const competencyMap = useMemo(
+    () => new Map(frameworkDetail?.competencies.map((item) => [item.id, item]) ?? []),
+    [frameworkDetail],
+  );
+  const levelMap = useMemo(
+    () => new Map(
+      frameworkDetail?.scales.flatMap((scale) => scale.levels.map((level) => [level.id, level] as const)) ?? [],
+    ),
+    [frameworkDetail],
+  );
+  const selectedCompetency = frameworkDetail?.competencies.find(
+    (item) => String(item.id) === competencyId,
+  );
+  const frameworkLevels = frameworkDetail?.scales.find(
+    (scale) => scale.id === selectedCompetency?.scale_id,
+  )?.levels ?? [];
 
   const jobTitles = useMemo(() => {
     const titles = new Set([
@@ -154,7 +220,9 @@ function JobRequirementsContent() {
   const filteredRequirements = useMemo(() => {
     return requirements.filter((requirement) => {
       const skillName =
-        skillMap.get(requirement.skill_id)?.skill_name || "";
+        (requirement.skill_id !== null
+          ? skillMap.get(requirement.skill_id)?.skill_name
+          : competencyMap.get(requirement.competency_id ?? -1)?.competency_name) || "";
 
       const matchesJob =
         jobFilter === "All positions" ||
@@ -172,7 +240,7 @@ function JobRequirementsContent() {
 
       return matchesJob && matchesStatus && matchesSearch;
     });
-  }, [requirements, skillMap, jobFilter, statusFilter, search]);
+  }, [requirements, skillMap, competencyMap, jobFilter, statusFilter, search]);
 
   const pendingCount = requirements.filter(
     (item) => item.approval_status === "Pending"
@@ -190,15 +258,21 @@ function JobRequirementsContent() {
     setEditingId(null);
     setJobTitle(jobTitles[0] || "");
     setSkillId(skills[0] ? String(skills[0].skill_id) : "");
+    setRequirementKind(frameworks.length ? "framework" : "legacy");
+    setCompetencyId("");
+    setRequiredLevelId("");
     setProficiency("3");
-    setImportance("Medium");
+    setImportance(frameworks.length ? "Unspecified" : "Medium");
   }
 
   function startEditing(requirement: Requirement) {
     setEditingId(requirement.id);
     setJobTitle(requirement.job_title);
-    setSkillId(String(requirement.skill_id));
-    setProficiency(String(requirement.required_proficiency));
+    setRequirementKind(requirement.competency_id === null ? "legacy" : "framework");
+    setSkillId(requirement.skill_id === null ? "" : String(requirement.skill_id));
+    setCompetencyId(requirement.competency_id === null ? "" : String(requirement.competency_id));
+    setRequiredLevelId(requirement.required_level_id === null ? "" : String(requirement.required_level_id));
+    setProficiency(requirement.required_proficiency === null ? "3" : String(requirement.required_proficiency));
     setImportance(requirement.importance);
     setMessage("");
     setError("");
@@ -212,8 +286,16 @@ function JobRequirementsContent() {
     setMessage("");
 
     try {
-      if (!jobTitle || !skillId) {
-        throw new Error("Select a job position and an existing skill.");
+      if (!jobTitle) {
+        throw new Error("Select a job position.");
+      }
+
+      const frameworkRequirement = requirementKind === "framework";
+      if (frameworkRequirement && (!frameworkId || !competencyId || !requiredLevelId)) {
+        throw new Error("Select a published framework competency and its configured level.");
+      }
+      if (!frameworkRequirement && !skillId) {
+        throw new Error("Select an existing legacy skill.");
       }
 
       if (editingId !== null) {
@@ -222,7 +304,9 @@ function JobRequirementsContent() {
           {
             method: "PUT",
             body: JSON.stringify({
-              required_proficiency: Number(proficiency),
+              ...(frameworkRequirement
+                ? { required_level_id: Number(requiredLevelId) }
+                : { required_proficiency: Number(proficiency) }),
               importance,
             }),
           }
@@ -238,8 +322,15 @@ function JobRequirementsContent() {
             method: "POST",
             body: JSON.stringify({
               job_title: jobTitle,
-              skill_id: Number(skillId),
-              required_proficiency: Number(proficiency),
+              ...(frameworkRequirement
+                ? {
+                    competency_id: Number(competencyId),
+                    required_level_id: Number(requiredLevelId),
+                  }
+                : {
+                    skill_id: Number(skillId),
+                    required_proficiency: Number(proficiency),
+                  }),
               importance,
             }),
           }
@@ -293,8 +384,8 @@ function JobRequirementsContent() {
           <p className="job-skills-eyebrow">DEFINITION / JOB REQUIREMENTS</p>
           <h1>Job Requirements Management</h1>
           <p>
-            Define the skills required for each position and review
-            requirements before they are used in Training Needs Analysis.
+            Define company-framework competency requirements for each position
+            and review them before they are used in Training Needs Analysis.
           </p>
         </div>
 
@@ -339,23 +430,13 @@ function JobRequirementsContent() {
         </div>
       </section>
 
-      {canEdit && activeMembership && (
-        <EscoJobSkillReview
-          key={activeMembership.company_id}
-          requirements={requirements.filter(
-            (requirement) => requirement.company_id === activeMembership.company_id
-          )}
-          onCreated={() => void loadData()}
-        />
-      )}
-
       {canEdit && <section className="job-skills-panel">
         <div className="job-skills-section-heading">
           <div>
             <h2>{editingId !== null ? "Edit requirement" : "Add a job requirement"}</h2>
             <p>
-              Choose an existing skill and define the proficiency expected
-              for this position.
+              Select either the company framework scale or a legacy 1–5 skill
+              requirement. These values remain separate.
             </p>
           </div>
         </div>
@@ -379,37 +460,114 @@ function JobRequirementsContent() {
           </label>
 
           <label>
-            Required skill
+            Requirement basis
             <select
-              value={skillId}
-              onChange={(event) => setSkillId(event.target.value)}
-              required
+              value={requirementKind}
+              onChange={(event) => {
+                setRequirementKind(event.target.value as "legacy" | "framework");
+                setCompetencyId("");
+                setRequiredLevelId("");
+              }}
               disabled={editingId !== null}
             >
-              <option value="">Select an existing skill</option>
-              {skills.map((skill) => (
-                <option value={skill.skill_id} key={skill.skill_id}>
-                  {skill.skill_name}
-                  {skill.category ? ` — ${skill.category}` : ""}
-                </option>
-              ))}
+              <option value="framework" disabled={!frameworks.length}>Company competency framework</option>
+              <option value="legacy">Legacy skill catalogue</option>
             </select>
           </label>
 
-          <label>
-            Required proficiency
-            <select
-              value={proficiency}
-              onChange={(event) => setProficiency(event.target.value)}
-              required
-            >
-              <option value="1">1 — Beginner</option>
-              <option value="2">2 — Basic</option>
-              <option value="3">3 — Intermediate</option>
-              <option value="4">4 — Advanced</option>
-              <option value="5">5 — Expert</option>
-            </select>
-          </label>
+          {requirementKind === "framework" ? (
+            <>
+              <label>
+                Published framework
+                <select
+                  value={frameworkId}
+                  onChange={(event) => {
+                    setFrameworkId(event.target.value);
+                    setCompetencyId("");
+                    setRequiredLevelId("");
+                  }}
+                  disabled={!frameworks.length || editingId !== null}
+                  required
+                >
+                  <option value="">Select a framework</option>
+                  {frameworks.map((framework) => (
+                    <option key={framework.id} value={framework.id}>
+                      {framework.framework_name} · {framework.version_label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Required competency
+                <select
+                  value={competencyId}
+                  onChange={(event) => {
+                    setCompetencyId(event.target.value);
+                    setRequiredLevelId("");
+                  }}
+                  disabled={!frameworkDetail || editingId !== null}
+                  required
+                >
+                  <option value="">Select a competency</option>
+                  {(frameworkDetail?.competencies ?? []).map((competency) => (
+                    <option key={competency.id} value={competency.id}>
+                      {competency.competency_name}
+                      {competency.category ? ` · ${competency.category}` : ` · ${competency.competency_kind}`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Required framework level
+                <select
+                  value={requiredLevelId}
+                  onChange={(event) => setRequiredLevelId(event.target.value)}
+                  disabled={!selectedCompetency}
+                  required
+                >
+                  <option value="">Select a configured level</option>
+                  {frameworkLevels.map((level) => (
+                    <option key={level.id} value={level.id}>{level.level_code}</option>
+                  ))}
+                </select>
+              </label>
+            </>
+          ) : (
+            <>
+              <label>
+                Required legacy skill
+                <select
+                  value={skillId}
+                  onChange={(event) => setSkillId(event.target.value)}
+                  required
+                  disabled={editingId !== null}
+                >
+                  <option value="">Select an existing skill</option>
+                  {skills.map((skill) => (
+                    <option value={skill.skill_id} key={skill.skill_id}>
+                      {skill.skill_name}
+                      {skill.category ? ` — ${skill.category}` : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label>
+                Required legacy proficiency
+                <select
+                  value={proficiency}
+                  onChange={(event) => setProficiency(event.target.value)}
+                  required
+                >
+                  <option value="1">1 — Beginner</option>
+                  <option value="2">2 — Basic</option>
+                  <option value="3">3 — Intermediate</option>
+                  <option value="4">4 — Advanced</option>
+                  <option value="5">5 — Expert</option>
+                </select>
+              </label>
+            </>
+          )}
 
           <label>
             Importance
@@ -419,6 +577,7 @@ function JobRequirementsContent() {
               required
             >
               <option value="Low">Low</option>
+              <option value="Unspecified">Unspecified</option>
               <option value="Medium">Medium</option>
               <option value="High">High</option>
               <option value="Critical">Critical</option>
@@ -429,7 +588,13 @@ function JobRequirementsContent() {
             <button
               className="job-skills-submit"
               type="submit"
-              disabled={saving || loading || !skills.length || !jobTitles.length}
+              disabled={
+                saving
+                || loading
+                || !jobTitles.length
+                || (requirementKind === "legacy" && !skills.length)
+                || (requirementKind === "framework" && (!frameworks.length || !frameworkLevels.length))
+              }
             >
               {saving
                 ? "Saving..."
@@ -546,15 +711,32 @@ function JobRequirementsContent() {
               </thead>
               <tbody>
                 {filteredRequirements.map((requirement) => {
-                  const skill = skillMap.get(requirement.skill_id);
+                  const skill = requirement.skill_id === null
+                    ? undefined
+                    : skillMap.get(requirement.skill_id);
+                  const competency = requirement.competency_id === null
+                    ? undefined
+                    : competencyMap.get(requirement.competency_id);
+                  const requiredLevel = requirement.required_level_id === null
+                    ? undefined
+                    : levelMap.get(requirement.required_level_id);
+                  const canEdit = requirement.competency_id === null || competency !== undefined;
 
                   return (
                     <tr key={requirement.id}>
                       <td>{requirement.job_title}</td>
                       <td>
-                        {skill?.skill_name || `Skill #${requirement.skill_id}`}
+                        {skill?.skill_name
+                          || competency?.competency_name
+                          || (requirement.competency_id !== null
+                            ? `Framework competency #${requirement.competency_id}`
+                            : `Skill #${requirement.skill_id}`)}
                       </td>
-                      <td>{requirement.required_proficiency} / 5</td>
+                      <td>
+                        {requirement.competency_id !== null
+                          ? requiredLevel?.level_code ?? `Framework level #${requirement.required_level_id}`
+                          : `${requirement.required_proficiency} / 5`}
+                      </td>
                       <td>{requirement.importance}</td>
                       <td>
                         <span

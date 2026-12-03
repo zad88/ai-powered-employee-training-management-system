@@ -324,9 +324,7 @@ def enforce_business_route_policy(request: Request) -> None:
 
     allowed = read_all if method in {"GET", "HEAD", "OPTIONS"} else training_manager
 
-    if route_path.startswith("/esco-occupations"):
-        allowed = read_all if method in {"GET", "HEAD", "OPTIONS"} else set()
-    elif route_path.startswith("/skills"):
+    if route_path.startswith("/skills"):
         allowed = read_all if method in {"GET", "HEAD", "OPTIONS"} else set()
     elif route_path.startswith("/employee-imports"):
         allowed = (
@@ -334,6 +332,8 @@ def enforce_business_route_policy(request: Request) -> None:
             if method == "GET"
             else training_manager
         )
+    elif route_path.startswith("/client-imports"):
+        allowed = {"Training Manager", "Director"}
     elif route_path.startswith("/job-skills"):
         if route_path.endswith("/approval"):
             allowed = director_approval
@@ -352,6 +352,11 @@ def enforce_business_route_policy(request: Request) -> None:
         elif method in {"PUT", "PATCH"}:
             allowed = team_admin
         elif method == "DELETE":
+            allowed = training_manager
+    elif route_path.startswith("/competency-frameworks"):
+        if route_path.endswith("/review") or route_path.endswith("/publish"):
+            allowed = director_approval
+        elif method != "GET":
             allowed = training_manager
     elif route_path.startswith("/tna"):
         allowed = (

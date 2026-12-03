@@ -2,6 +2,12 @@
 # Dataset Audit Summary
 ## AI-Powered Employee Training Management System
 
+> Historical audit: ESCO data was retained during the original project
+> assessment, but ESCO was later retired from the active application. The
+> company-specific, versioned competency framework is now authoritative.
+> Historical migration objects and any existing database records are preserved;
+> the application no longer ingests, browses, or maps ESCO data.
+
 ## 1. Purpose
 
 This document summarizes the datasets inspected during development, their usefulness, limitations, and decisions made before database design.
@@ -14,10 +20,10 @@ This document summarizes the datasets inspected during development, their useful
 | HR Training History | 3,000 | Keep |
 | Employee Engagement Survey | 3,000 | Keep for reporting |
 | Recruitment Data | 3,000 | Exclude from core system |
-| ESCO Occupations | 3,043 | Keep |
-| ESCO Skills | 13,960 | Keep |
-| ESCO Occupation-Skill Relations | 126,051 | Keep |
-| ESCO Skills Hierarchy | 640 | Keep |
+| ESCO Occupations | 3,043 | Archived source only; not used by the active application |
+| ESCO Skills | 13,960 | Archived source only; not used by the active application |
+| ESCO Occupation-Skill Relations | 126,051 | Archived source only; not used by the active application |
+| ESCO Skills Hierarchy | 640 | Archived source only; not used by the active application |
 | Training Catalogue | 43 | Keep |
 | Training Learners | 1,500 | Keep separately for testing |
 | Training Enrolments | 15,333 | Keep separately for testing |
@@ -39,7 +45,8 @@ Limitations:
 - No actual employee skill assessments.
 - Performance scores do not represent technical skill proficiency.
 - JobFunctionDescription contains inconsistent information and must not be used for occupation mapping.
-- Job titles can be used for initial ESCO mapping, but mappings require review.
+- Job titles are managed directly against the company competency framework;
+  no occupation mapping is performed by the active application.
 
 ## 4. HR Training History
 
@@ -97,7 +104,10 @@ Exclude from the core project because recruitment is outside our employee traini
 
 Keep the original file in the raw folder.
 
-## 7. ESCO Dataset
+## 7. Historical ESCO Dataset
+
+The following inventory records the prior dataset audit only. These files are
+not ingested or used by the active application.
 
 Important files:
 
@@ -106,7 +116,7 @@ Important files:
 - occupationSkillRelations_en.csv
 - skillsHierarchy_en.csv
 
-Purpose:
+Historical purpose:
 - Identify occupations.
 - Identify skills associated with occupations.
 - Establish standardized occupation-to-skill relationships.
@@ -114,7 +124,8 @@ Purpose:
 Limitations:
 ESCO describes occupational requirements, not an individual employee's current proficiency.
 
-Occupation mappings must be reviewed rather than relying entirely on text similarity.
+The former occupation-mapping proposal is retired; client job requirements are
+managed directly against the company-specific competency framework.
 
 ## 8. Training Catalogue
 

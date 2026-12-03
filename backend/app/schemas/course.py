@@ -13,6 +13,7 @@ class CourseCreate(BaseModel):
     course_duration_hours: float = Field(gt=0)
 
     course_provider: str | None = Field(default=None, max_length=150)
+    trainer_names: str | None = Field(default=None, max_length=1000)
     delivery_mode: str = Field(min_length=1, max_length=30)
 
     start_date: date | None = None
@@ -48,6 +49,7 @@ class CourseUpdate(BaseModel):
     course_duration_hours: float | None = Field(default=None, gt=0)
 
     course_provider: str | None = Field(default=None, max_length=150)
+    trainer_names: str | None = Field(default=None, max_length=1000)
     delivery_mode: str | None = Field(default=None, max_length=30)
 
     start_date: date | None = None
@@ -90,6 +92,7 @@ class CourseResponse(BaseModel):
     course_category: str
     course_duration_hours: float
     course_provider: str | None = None
+    trainer_names: str | None = None
     delivery_mode: str
     is_active: bool
     start_date: date | None = None
@@ -101,3 +104,7 @@ class CourseResponse(BaseModel):
     assessment_type: str
     course_cost: float | None = None
     currency: str | None = None
+    source_key: str | None = None
+    source_workbook: str | None = None
+    source_worksheet: str | None = None
+    source_row: int | None = None

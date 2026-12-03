@@ -1,6 +1,8 @@
 
 from sqlalchemy import (
+    CheckConstraint,
     ForeignKey,
+    ForeignKeyConstraint,
     Integer,
     String,
     UniqueConstraint,
@@ -19,6 +21,19 @@ class JobSkill(Base):
             "job_title",
             "skill_id",
             name="uq_company_job_skill"
+        ),
+        ForeignKeyConstraint(
+            ["competency_id", "company_id"],
+            ["framework_competencies.id", "framework_competencies.company_id"],
+            ondelete="RESTRICT",
+            name="fk_job_skill_competency_company",
+        ),
+        CheckConstraint(
+            "(skill_id IS NOT NULL AND required_proficiency IS NOT NULL "
+            "AND competency_id IS NULL AND required_level_id IS NULL) OR "
+            "(skill_id IS NULL AND required_proficiency IS NULL "
+            "AND competency_id IS NOT NULL AND required_level_id IS NOT NULL)",
+            name="ck_job_skill_legacy_or_framework",
         ),
     )
 
@@ -40,12 +55,23 @@ class JobSkill(Base):
 
     skill_id: Mapped[int] = mapped_column(
         ForeignKey("skills.skill_id"),
-        nullable=False
+        nullable=True
     )
 
-    required_proficiency: Mapped[int] = mapped_column(
+    required_proficiency: Mapped[int | None] = mapped_column(
         Integer,
-        nullable=False
+        nullable=True
+    )
+
+    competency_id: Mapped[int | None] = mapped_column(
+        ForeignKey("framework_competencies.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+
+    required_level_id: Mapped[int | None] = mapped_column(
+        ForeignKey("competency_levels.id", ondelete="RESTRICT"),
+        nullable=True,
     )
 
     importance: Mapped[str] = mapped_column(

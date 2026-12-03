@@ -1,10 +1,12 @@
 from datetime import date, datetime, timedelta, timezone
+from io import BytesIO
 from types import SimpleNamespace
 from uuid import uuid4
 
 import backend.app.db.models
 import jwt
 import pytest
+from openpyxl import Workbook
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -19,7 +21,15 @@ from backend.app.api.dependencies import (
     get_db,
 )
 from backend.app.api.course_sessions import router as course_sessions_router
+from backend.app.api.client_imports import router as client_imports_router
+from backend.app.api.competency_frameworks import (
+    router as competency_frameworks_router,
+)
 from backend.app.api.courses import router as courses_router
+from backend.app.api.course_certificates import (
+    router as course_certificates_router,
+)
+from backend.app.api.course_skills import router as course_skills_router
 from backend.app.api.employee_imports import router as employee_imports_router
 from backend.app.api.employees import router as employees_router
 from backend.app.api.enrollment_assessments import (
@@ -78,8 +88,10 @@ TABLE_NAMES = (
     "skill_assessments",
     "job_skills",
     "courses",
+    "course_skills",
     "course_sessions",
     "enrollments",
+    "course_certificates",
     "enrollment_assessments",
     "session_attendance",
     "session_feedback",
@@ -88,6 +100,21 @@ TABLE_NAMES = (
     "odoo_connections",
     "training_plans",
     "plan_courses",
+    "competency_framework_versions",
+    "competency_scales",
+    "competency_levels",
+    "competency_level_definitions",
+    "framework_competencies",
+    "competency_topics",
+    "career_tracks",
+    "competency_profiles",
+    "competency_profile_competencies",
+    "competency_profile_requirements",
+    "career_track_requirements",
+    "employee_career_tracks",
+    "assessor_authorizations",
+    "competency_assessment_topic_evidence",
+    "client_import_staging_rows",
 )
 
 
@@ -447,6 +474,8 @@ def authorization_env(monkeypatch):
     app.include_router(auth_router)
     app.include_router(employees_router, dependencies=guard)
     app.include_router(courses_router, dependencies=guard)
+    app.include_router(course_skills_router, dependencies=guard)
+    app.include_router(course_certificates_router, dependencies=guard)
     app.include_router(employee_imports_router, dependencies=guard)
     app.include_router(enrollments_router, dependencies=guard)
     app.include_router(enrollment_assessments_router, dependencies=guard)
@@ -459,6 +488,8 @@ def authorization_env(monkeypatch):
     app.include_router(course_sessions_router, dependencies=guard)
     app.include_router(training_plans_router, dependencies=guard)
     app.include_router(plan_courses_router, dependencies=guard)
+    app.include_router(competency_frameworks_router, dependencies=guard)
+    app.include_router(client_imports_router, dependencies=guard)
 
     def override_get_db():
         with test_session() as db:
@@ -1074,7 +1105,7 @@ def test_training_plan_review_uses_authenticated_reviewer(
         assert plan.reviewed_by_user_id == 3
 
 
-def test_employee_session_visibility_requires_an_assigned_enrollment(
+def test_employee_session_visibility_includes_scheduled_sessions_and_assignments(
     authorization_env,
 ):
     client, _ = authorization_env
@@ -1111,12 +1142,12 @@ def test_employee_session_visibility_requires_an_assigned_enrollment(
         headers=_headers(1),
     )
 
-    visible_ids = {1, 4, 7}
+    visible_ids = {1, 2, 3, 4, 7}
     assert {row["session_id"] for row in manager_sessions.json()} == visible_ids
     assert {row["session_id"] for row in employee_sessions.json()} == visible_ids
     assert own_assigned.status_code == 200
-    assert own_pending.status_code == 404
-    assert own_withdrawn.status_code == 404
+    assert own_pending.status_code == 200
+    assert own_withdrawn.status_code == 200
     assert unrelated_manager_session.status_code == 404
     assert foreign_session.status_code == 404
     assert training_manager_session.status_code == 200
@@ -1153,6 +1184,7 @@ def test_courses_are_company_scoped_and_training_manager_administered(
             "course_category": "Technical",
             "course_duration_hours": 2,
             "delivery_mode": "Online",
+            "trainer_names": "Client Trainer",
         },
         headers=_headers(1),
     )
@@ -1161,6 +1193,7 @@ def test_courses_are_company_scoped_and_training_manager_administered(
     assert foreign_course.status_code == 404
     assert manager_create.status_code == 403
     assert training_manager_create.status_code == 201
+    assert training_manager_create.json()["trainer_names"] == "Client Trainer"
 
 
 def test_employee_import_routes_enforce_role_and_batch_company(
@@ -1696,3 +1729,1307 @@ def test_tna_ai_endpoint_rejects_unsupported_claims(authorization_env, monkeypat
     assert result["status"] == "failed"
     assert not result["ai_insights"]
     assert "Employee is unskilled" not in result["error"]
+
+
+def test_versioned_framework_keeps_scales_and_topics_separate(authorization_env):
+    client, _ = authorization_env
+    headers = _headers(1)
+
+    framework_response = client.post(
+        "/competency-frameworks/",
+        json={"framework_name": "Client Competencies", "version_label": "2026.1"},
+        headers=headers,
+    )
+    assert framework_response.status_code == 201
+    framework_id = framework_response.json()["id"]
+
+    technical_scale = client.post(
+        f"/competency-frameworks/{framework_id}/scales",
+        json={"scale_kind": "Technical", "scale_name": "Technical L0-L4"},
+        headers=headers,
+    )
+    soft_scale = client.post(
+        f"/competency-frameworks/{framework_id}/scales",
+        json={"scale_kind": "Soft", "scale_name": "Soft behavior scale"},
+        headers=headers,
+    )
+    assert technical_scale.status_code == 201
+    assert soft_scale.status_code == 201
+
+    l0 = client.post(
+        f"/competency-frameworks/{framework_id}/scales/"
+        f"{technical_scale.json()['id']}/levels",
+        json={
+            "level_code": "L0",
+            "order_index": 0,
+            "points": 0,
+            "experience_months": 6,
+        },
+        headers=headers,
+    )
+    l4 = client.post(
+        f"/competency-frameworks/{framework_id}/scales/"
+        f"{technical_scale.json()['id']}/levels",
+        json={
+            "level_code": "L4",
+            "order_index": 4,
+            "points": 12,
+            "definition_complete": False,
+        },
+        headers=headers,
+    )
+    assert l0.status_code == 201
+    assert l0.json()["points"] == "0.00"
+    assert l4.status_code == 201
+    assert l4.json()["definition_complete"] is False
+
+    soft_level = client.post(
+        f"/competency-frameworks/{framework_id}/scales/"
+        f"{soft_scale.json()['id']}/levels",
+        json={"level_code": "S1", "order_index": 0},
+        headers=headers,
+    )
+    assert soft_level.status_code == 201
+
+    technical = client.post(
+        f"/competency-frameworks/{framework_id}/competencies",
+        json={
+            "scale_id": technical_scale.json()["id"],
+            "competency_name": "Secure Coding",
+            "competency_kind": "Technical",
+            "category": "Core",
+            "definition_status": "Complete",
+        },
+        headers=headers,
+    )
+    soft = client.post(
+        f"/competency-frameworks/{framework_id}/competencies",
+        json={
+            "scale_id": soft_scale.json()["id"],
+            "competency_name": "Communication Skills",
+            "competency_kind": "Soft",
+            "definition_status": "Complete",
+        },
+        headers=headers,
+    )
+    mismatched_scale = client.post(
+        f"/competency-frameworks/{framework_id}/competencies",
+        json={
+            "scale_id": soft_scale.json()["id"],
+            "competency_name": "Invalid Technical Scale",
+            "competency_kind": "Technical",
+            "category": "Specialized",
+        },
+        headers=headers,
+    )
+    assert technical.status_code == 201
+    assert soft.status_code == 201
+    assert mismatched_scale.status_code == 422
+
+    topic_one = client.post(
+        f"/competency-frameworks/{framework_id}/competencies/"
+        f"{technical.json()['id']}/topics",
+        json={"topic_name": "Requirements analysis", "source_row": 11},
+        headers=headers,
+    )
+    topic_two = client.post(
+        f"/competency-frameworks/{framework_id}/competencies/"
+        f"{soft.json()['id']}/topics",
+        json={"topic_name": "Requirements analysis", "source_row": 12},
+        headers=headers,
+    )
+    assert topic_one.status_code == 201
+    assert topic_two.status_code == 201
+    assert topic_one.json()["competency_id"] != topic_two.json()["competency_id"]
+
+    track = client.post(
+        f"/competency-frameworks/{framework_id}/career-tracks",
+        json={"track_name": "SW Architecture"},
+        headers=headers,
+    )
+    requirement = client.post(
+        f"/competency-frameworks/{framework_id}/career-tracks/"
+        f"{track.json()['id']}/requirements",
+        json={
+            "competency_id": technical.json()["id"],
+            "minimum_level_id": l4.json()["id"],
+        },
+        headers=headers,
+    )
+    assert requirement.status_code == 201
+    assert requirement.json()["is_enabled"] is False
+
+    published = client.post(
+        f"/competency-frameworks/{framework_id}/publish",
+        headers=headers,
+    )
+    assert published.status_code == 200
+    foreign_read = client.get(
+        f"/competency-frameworks/{framework_id}",
+        headers=_headers(5, company_id=2),
+    )
+    assert foreign_read.status_code == 404
+
+
+def test_assessor_authorization_requires_review_before_activation(authorization_env):
+    client, _ = authorization_env
+    headers = _headers(1)
+    framework_id = client.post(
+        "/competency-frameworks/",
+        json={"framework_name": "Assessor Framework", "version_label": "1"},
+        headers=headers,
+    ).json()["id"]
+    scale_id = client.post(
+        f"/competency-frameworks/{framework_id}/scales",
+        json={"scale_kind": "Technical", "scale_name": "Technical"},
+        headers=headers,
+    ).json()["id"]
+    level_id = client.post(
+        f"/competency-frameworks/{framework_id}/scales/{scale_id}/levels",
+        json={"level_code": "L2", "order_index": 2, "points": 4},
+        headers=headers,
+    ).json()["id"]
+    competency_id = client.post(
+        f"/competency-frameworks/{framework_id}/competencies",
+        json={
+            "scale_id": scale_id,
+            "competency_name": "Embedded Software",
+            "competency_kind": "Technical",
+            "category": "Core",
+        },
+        headers=headers,
+    ).json()["id"]
+
+    created = client.post(
+        f"/competency-frameworks/{framework_id}/assessor-authorizations",
+        json={
+            "assessor_user_id": 3,
+            "assessor_name_source": "Mapped Manager",
+            "competency_id": competency_id,
+            "maximum_level_id": level_id,
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201
+    assert created.json()["authorization_status"] == "Pending Review"
+    assert created.json()["is_active"] is False
+
+    reviewed = client.put(
+        f"/competency-frameworks/{framework_id}/assessor-authorizations/"
+        f"{created.json()['id']}/review",
+        json={"authorization_status": "Approved"},
+        headers=_headers(2),
+    )
+    assert reviewed.status_code == 200
+    assert reviewed.json()["authorization_status"] == "Approved"
+    assert reviewed.json()["is_active"] is True
+
+
+def test_framework_assessment_enforces_authorization_and_human_approval(
+    authorization_env,
+):
+    client, _ = authorization_env
+    tm_headers = _headers(1)
+    framework_id = client.post(
+        "/competency-frameworks/",
+        json={"framework_name": "Assessment Framework", "version_label": "1"},
+        headers=tm_headers,
+    ).json()["id"]
+    scale_id = client.post(
+        f"/competency-frameworks/{framework_id}/scales",
+        json={"scale_kind": "Technical", "scale_name": "L0-L4"},
+        headers=tm_headers,
+    ).json()["id"]
+    level_ids = {}
+    for code, order_index, points in (
+        ("L0", 0, 0),
+        ("L2", 2, 4),
+        ("L4", 4, 12),
+    ):
+        response = client.post(
+            f"/competency-frameworks/{framework_id}/scales/{scale_id}/levels",
+            json={
+                "level_code": code,
+                "order_index": order_index,
+                "points": points,
+            },
+            headers=tm_headers,
+        )
+        assert response.status_code == 201
+        level_ids[code] = response.json()["id"]
+    competency_id = client.post(
+        f"/competency-frameworks/{framework_id}/competencies",
+        json={
+            "scale_id": scale_id,
+            "competency_name": "Embedded Software",
+            "competency_kind": "Technical",
+            "category": "Core",
+        },
+        headers=tm_headers,
+    ).json()["id"]
+    topic = client.post(
+        f"/competency-frameworks/{framework_id}/competencies/"
+        f"{competency_id}/topics",
+        json={"topic_name": "Requirements analysis"},
+        headers=tm_headers,
+    ).json()
+    authorization = client.post(
+        f"/competency-frameworks/{framework_id}/assessor-authorizations",
+        json={
+            "assessor_user_id": 3,
+            "assessor_name_source": "Authorized Manager",
+            "competency_id": competency_id,
+            "maximum_level_id": level_ids["L2"],
+        },
+        headers=tm_headers,
+    ).json()
+    approved_authorization = client.put(
+        f"/competency-frameworks/{framework_id}/assessor-authorizations/"
+        f"{authorization['id']}/review",
+        json={"authorization_status": "Approved"},
+        headers=_headers(2),
+    )
+    assert approved_authorization.status_code == 200
+    assert client.post(
+        f"/competency-frameworks/{framework_id}/publish",
+        headers=tm_headers,
+    ).status_code == 200
+
+    created = client.post(
+        "/skill-assessments/framework",
+        json={
+            "employee_id": 12,
+            "competency_id": competency_id,
+            "level_id": level_ids["L0"],
+            "assessment_date": date.today().isoformat(),
+            "nominated_assessor_user_id": 3,
+            "topic_evidence": [
+                {"topic_id": topic["id"], "evidence": "Reviewed design documents"}
+            ],
+        },
+        headers=_headers(4),
+    )
+    assert created.status_code == 201
+    assessment_id = created.json()["assessment_id"]
+    assert created.json()["proficiency_level"] is None
+    assert created.json()["self_assessed_level_id"] == level_ids["L0"]
+    assert created.json()["topic_evidence"] == [
+        {
+            "topic_id": topic["id"],
+            "evidence": "Reviewed design documents",
+            "mentoring_or_lectures": None,
+            "manager_feedback": None,
+        }
+    ]
+
+    manager_update = client.put(
+        f"/skill-assessments/framework/{assessment_id}/manager-assessment",
+        json={
+            "level_id": level_ids["L2"],
+            "manager_feedback": "Demonstrated the required engineering practice.",
+        },
+        headers=_headers(3),
+    )
+    assert manager_update.status_code == 200
+    assert manager_update.json()["manager_assessed_level_id"] == level_ids["L2"]
+
+    over_authorized_evaluation = client.put(
+        f"/skill-assessments/framework/{assessment_id}/assessor-evaluation",
+        json={"level_id": level_ids["L4"]},
+        headers=_headers(3),
+    )
+    assert over_authorized_evaluation.status_code == 403
+
+    evaluation = client.put(
+        f"/skill-assessments/framework/{assessment_id}/assessor-evaluation",
+        json={"level_id": level_ids["L2"], "assessor_comments": "Verified."},
+        headers=_headers(3),
+    )
+    assert evaluation.status_code == 200
+    assert evaluation.json()["evidence_status"] == "Pending Review"
+
+    approval = client.put(
+        f"/skill-assessments/framework/{assessment_id}/review",
+        json={
+            "evidence_status": "Approved",
+            "review_comments": "Human review completed.",
+        },
+        headers=tm_headers,
+    )
+    assert approval.status_code == 200
+    assert approval.json()["confirmed_level_id"] == level_ids["L2"]
+    assert approval.json()["review_comments"] == "Human review completed."
+
+    legacy_update = client.put(
+        f"/skill-assessments/{assessment_id}?company_id=1",
+        json={"proficiency_level": 5},
+        headers=tm_headers,
+    )
+    assert legacy_update.status_code == 409
+
+
+def test_framework_tna_uses_only_approved_framework_levels(
+    authorization_env,
+    monkeypatch,
+):
+    client, test_session = authorization_env
+    headers = _headers(1)
+    framework_id = client.post(
+        "/competency-frameworks/",
+        json={"framework_name": "TNA Framework", "version_label": "1"},
+        headers=headers,
+    ).json()["id"]
+    scale_id = client.post(
+        f"/competency-frameworks/{framework_id}/scales",
+        json={"scale_kind": "Technical", "scale_name": "L0-L4"},
+        headers=headers,
+    ).json()["id"]
+    levels = {}
+    for code, order_index, points in (("L0", 0, 0), ("L2", 2, 4)):
+        level = client.post(
+            f"/competency-frameworks/{framework_id}/scales/{scale_id}/levels",
+            json={
+                "level_code": code,
+                "order_index": order_index,
+                "points": points,
+            },
+            headers=headers,
+        ).json()
+        levels[code] = level
+    competency_id = client.post(
+        f"/competency-frameworks/{framework_id}/competencies",
+        json={
+            "scale_id": scale_id,
+            "competency_name": "Embedded Software",
+            "competency_kind": "Technical",
+            "category": "Core",
+        },
+        headers=headers,
+    ).json()["id"]
+    track_competency_id = client.post(
+        f"/competency-frameworks/{framework_id}/competencies",
+        json={
+            "scale_id": scale_id,
+            "competency_name": "Bootloader OTA",
+            "competency_kind": "Technical",
+            "category": "Specialized",
+        },
+        headers=headers,
+    ).json()["id"]
+    track_id = client.post(
+        f"/competency-frameworks/{framework_id}/career-tracks",
+        json={"track_name": "Bootloader/OTA"},
+        headers=headers,
+    ).json()["id"]
+    track_requirement = client.post(
+        f"/competency-frameworks/{framework_id}/career-tracks/{track_id}/requirements",
+        json={
+            "competency_id": track_competency_id,
+            "minimum_level_id": levels["L2"]["id"],
+        },
+        headers=headers,
+    )
+    assert track_requirement.status_code == 201
+    assert client.post(
+        f"/competency-frameworks/{framework_id}/publish",
+        headers=headers,
+    ).status_code == 200
+    track_assignment = client.post(
+        "/competency-frameworks/assignments",
+        json={"employee_id": 13, "track_id": track_id},
+        headers=headers,
+    )
+    assert track_assignment.status_code == 201
+
+    class FakeResponse:
+        content = (
+            '[{"course_id":1,"competency_id":'
+            f'{competency_id},"reason":"Course description matches."}}]'
+        )
+
+    class FakeLLM:
+        def invoke(self, prompt):
+            assert "Do not invent IDs" in prompt
+            return FakeResponse()
+
+    monkeypatch.setattr(
+        "backend.app.api.course_skills.get_llm",
+        lambda: FakeLLM(),
+    )
+    suggestions = client.post(
+        "/course-skills/ai-suggestions?company_id=1",
+        json={
+            "framework_version_id": framework_id,
+            "competency_ids": [competency_id],
+        },
+        headers=headers,
+    )
+    assert suggestions.status_code == 201
+    suggestion = suggestions.json()["suggestions"][0]
+    assert suggestion["mapping_origin"] == "AI Suggested"
+    assert suggestion["approval_status"] == "Pending"
+    recommendation_path = (
+        f"/course-skills/recommendations?company_id=1"
+        f"&competency_id={competency_id}&employee_id=12"
+    )
+    assert client.get(recommendation_path, headers=headers).json() == []
+    approved_mapping = client.put(
+        f"/course-skills/{suggestion['id']}/approval?company_id=1",
+        json={"approval_status": "Approved"},
+        headers=_headers(2),
+    )
+    assert approved_mapping.status_code == 200
+    recommendations = client.get(recommendation_path, headers=headers)
+    assert [item["course_id"] for item in recommendations.json()] == [1]
+
+    requirement = client.post(
+        "/job-skills/?company_id=1",
+        json={
+            "job_title": "Engineer",
+            "competency_id": competency_id,
+            "required_level_id": levels["L2"]["id"],
+            "importance": "High",
+        },
+        headers=headers,
+    )
+    assert requirement.status_code == 201
+    approved_requirement = client.put(
+        f"/job-skills/{requirement.json()['id']}/approval?company_id=1",
+        json={"approval_status": "Approved"},
+        headers=_headers(2),
+    )
+    assert approved_requirement.status_code == 200
+
+    with test_session() as db:
+        legacy_assessment = db.get(SkillAssessment, 1)
+        legacy_assessment.evidence_status = "Approved"
+        db.commit()
+    initial = client.get(
+        f"/tna/?company_id=1&framework_version_id={framework_id}",
+        headers=headers,
+    )
+    assert initial.status_code == 200
+    employee_result = next(
+        item for item in initial.json()["employee_analysis"]
+        if item["employee_id"] == 12
+    )
+    assert employee_result["skills"][0]["status"] == "Assessment Needed"
+    assert initial.json()["summary"]["assessments_needed"] == 5
+    tracked_employee = next(
+        item for item in initial.json()["employee_analysis"]
+        if item["employee_id"] == 13
+    )
+    track_result = next(
+        item for item in tracked_employee["skills"]
+        if item["competency_name"] == "Bootloader OTA"
+    )
+    assert track_result["importance"] is None
+    assert track_result["requirement_source"] == "Career Track: Bootloader/OTA"
+
+    with test_session() as db:
+        db.add(SkillAssessment(
+            company_id=1,
+            employee_id=12,
+            competency_id=competency_id,
+            confirmed_level_id=levels["L0"]["id"],
+            assessment_source="Framework Assessment",
+            evidence_quality="High",
+            assessment_date=date.today(),
+            evidence_status="Approved",
+        ))
+        db.commit()
+    evaluated = client.get(
+        f"/tna/?company_id=1&framework_version_id={framework_id}",
+        headers=headers,
+    )
+    employee_result = next(
+        item for item in evaluated.json()["employee_analysis"]
+        if item["employee_id"] == 12
+    )
+    result = employee_result["skills"][0]
+    assert result["status"] == "Skill Gap"
+    assert result["gap_levels"] == 2
+    assert result["gap_points"] == 4
+    assert result["category"] == "Core"
+    assert evaluated.json()["summary"]["assessments_needed"] == 4
+
+
+def test_client_workbook_staging_is_idempotent_and_company_scoped(
+    authorization_env,
+):
+    client, _ = authorization_env
+    upload = {
+        "file": (
+            "Training_Catalog_2025_-_All_Staff.csv",
+            b"Course,Duration\nEmbedded C,16\nEmbedded C,24\n",
+            "text/csv",
+        )
+    }
+    data = {"workbook_kind": "all_staff"}
+    staged = client.post(
+        "/client-imports/staging",
+        data=data,
+        files=upload,
+        headers=_headers(1),
+    )
+    assert staged.status_code == 201
+    batch = staged.json()
+    assert batch["total_rows"] == 2
+    assert batch["entity_type"] == "secondary_course_catalogue"
+
+    repeated = client.post(
+        "/client-imports/staging",
+        data=data,
+        files=upload,
+        headers=_headers(1),
+    )
+    assert repeated.status_code == 201
+    assert repeated.json()["id"] == batch["id"]
+    rows = client.get(
+        f"/client-imports/batches/{batch['id']}/rows",
+        headers=_headers(1),
+    )
+    assert rows.status_code == 200
+    assert [row["row_number"] for row in rows.json()] == [2, 3]
+    assert all(row["review_status"] == "Pending" for row in rows.json())
+
+    correction = client.patch(
+        f"/client-imports/rows/{rows.json()[0]['id']}/correction",
+        json={"normalized_payload": {"course_title": "Embedded C", "duration": 16}},
+        headers=_headers(1),
+    )
+    assert correction.status_code == 200
+    accepted = client.put(
+        f"/client-imports/rows/{rows.json()[0]['id']}/review",
+        json={"review_status": "Accepted"},
+        headers=_headers(1),
+    )
+    assert accepted.status_code == 200
+    assert accepted.json()["review_status"] == "Accepted"
+
+    foreign_read = client.get(
+        f"/client-imports/batches/{batch['id']}/rows",
+        headers=_headers(5, company_id=2),
+    )
+    assert foreign_read.status_code == 403
+
+
+def test_client_catalogue_import_promotes_duplicate_titles_idempotently(
+    authorization_env,
+):
+    client, test_session = authorization_env
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Catalog"
+    sheet.append([
+        "Name", "Content", "Provider", "Category", "Certificate",
+        "Duration (hrs)", "Commitent", "Level", "Delivery Style",
+        "Trainer 1", "Cost ($)", "Cost ($) Monetrary",
+    ])
+    sheet.append([
+        "Embedded C", "Course description", "Provider A", "Technical",
+        "Yes", 16, "No", "Basic", "Instructor-Lead", "Trainer A", 60, 60,
+    ])
+    sheet.append([
+        "Embedded C", "Course description", "Provider B", "Technical",
+        "No", 24, "No", "Intermediate", "Self-Paced", "Trainer B", 120, None,
+    ])
+    content = BytesIO()
+    workbook.save(content)
+    upload_bytes = content.getvalue()
+
+    staged = client.post(
+        "/client-imports/staging",
+        data={"workbook_kind": "managers_only"},
+        files={
+            "file": (
+                "Training Management 2025 - Managers Only.xlsx",
+                upload_bytes,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+        headers=_headers(1),
+    )
+    assert staged.status_code == 201
+    batch_id = staged.json()["id"]
+    rows = client.get(
+        f"/client-imports/batches/{batch_id}/rows",
+        headers=_headers(1),
+    ).json()
+    assert [row["row_classification"] for row in rows] == [
+        "Course Catalogue",
+        "Course Catalogue",
+    ]
+    assert rows[0]["normalized_payload"]["course_cost"] == 60
+    assert rows[1]["normalized_payload"]["course_cost"] == 120
+
+    for row in rows:
+        accepted = client.put(
+            f"/client-imports/rows/{row['id']}/review",
+            json={"review_status": "Accepted"},
+            headers=_headers(1),
+        )
+        assert accepted.status_code == 200
+
+    promoted = client.post(
+        f"/client-imports/batches/{batch_id}/promote",
+        headers=_headers(1),
+    )
+    assert promoted.status_code == 200
+    assert promoted.json()["created_rows"] == 2
+    with test_session() as db:
+        imported = db.query(Course).filter(
+            Course.company_id == 1,
+            Course.source_workbook == "Training Management 2025 - Managers Only.xlsx",
+        ).all()
+        assert len(imported) == 2
+        assert len({course.course_id for course in imported}) == 2
+        assert {course.course_duration_hours for course in imported} == {16, 24}
+        assert {course.course_cost for course in imported} == {60, 120}
+        assert all(course.currency is None for course in imported)
+        assert all(course.source_row in {2, 3} for course in imported)
+
+    repeated = client.post(
+        f"/client-imports/batches/{batch_id}/promote",
+        headers=_headers(1),
+    )
+    assert repeated.status_code == 200
+    assert repeated.json()["created_rows"] == 0
+    assert repeated.json()["already_promoted_rows"] == 2
+
+    foreign = client.post(
+        f"/client-imports/batches/{batch_id}/promote",
+        headers=_headers(5, company_id=2),
+    )
+    assert foreign.status_code == 403
+
+
+def test_secondary_catalogue_requires_human_reconciliation_and_preserves_variants(
+    authorization_env,
+):
+    client, test_session = authorization_env
+    with test_session() as db:
+        primary = Course(
+            company_id=1,
+            course_id="primary-duplicate",
+            course_title="Duplicate Course",
+            course_description="Primary record",
+            course_category="Technical",
+            course_duration_hours=8,
+            delivery_mode="Online",
+            is_active=True,
+            has_assessment=False,
+            provides_certificate=False,
+            assessment_type="None",
+            course_cost=40,
+            currency=None,
+            source_workbook="Training Management 2025 - Managers Only.xlsx",
+            source_worksheet="Catalog",
+            source_row=3,
+        )
+        db.add(primary)
+        db.commit()
+        primary_id = primary.id
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Catalog"
+    sheet.append([
+        "Name", "Content", "Provider", "Category", "Certificate",
+        "Duration (hrs)", "Commitent", "Level", "Delivery Style",
+        "Trainer 1", "Cost ($)",
+    ])
+    sheet.append([
+        "Duplicate Course", "Secondary variant", "Provider", "Technical",
+        "No", 16, "No", "Basic", "Online", None, 60,
+    ])
+    sheet.append([
+        "Duplicate Course", "Different variant", "Provider", "Technical",
+        "No", 24, "No", "Intermediate", "Online", None, 120,
+    ])
+    content = BytesIO()
+    workbook.save(content)
+    staged = client.post(
+        "/client-imports/staging",
+        data={"workbook_kind": "all_staff"},
+        files={
+            "file": (
+                "Training Catalog 2025 - All Staff.xlsx",
+                content.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+        headers=_headers(1),
+    )
+    assert staged.status_code == 201
+    batch_id = staged.json()["id"]
+    rows = client.get(
+        f"/client-imports/batches/{batch_id}/rows",
+        headers=_headers(1),
+    ).json()
+    assert all(row["row_classification"] == "Secondary Course Candidate" for row in rows)
+
+    comparisons = client.get(
+        f"/client-imports/batches/{batch_id}/reconciliation",
+        headers=_headers(1),
+    )
+    assert comparisons.status_code == 200
+    assert all(
+        [match["course_id"] for match in row["candidate_courses"]] == [primary_id]
+        for row in comparisons.json()
+    )
+    for index, row in enumerate(rows):
+        normalized = dict(row["normalized_payload"])
+        normalized["reconciliation_action"] = (
+            "already_represented" if index == 0 else "add_distinct"
+        )
+        normalized["reconciliation_course_id"] = (
+            primary_id if index == 0 else None
+        )
+        corrected = client.patch(
+            f"/client-imports/rows/{row['id']}/correction",
+            json={"normalized_payload": normalized, "validation_issues": []},
+            headers=_headers(1),
+        )
+        assert corrected.status_code == 200
+        accepted = client.put(
+            f"/client-imports/rows/{row['id']}/review",
+            json={"review_status": "Accepted"},
+            headers=_headers(1),
+        )
+        assert accepted.status_code == 200
+
+    promoted = client.post(
+        f"/client-imports/batches/{batch_id}/promote",
+        headers=_headers(1),
+    )
+    assert promoted.status_code == 200, promoted.text
+    assert promoted.json()["created_rows"] == 1
+    assert promoted.json()["already_promoted_rows"] == 1
+    with test_session() as db:
+        courses = db.query(Course).filter(
+            Course.company_id == 1,
+            Course.course_title == "Duplicate Course",
+        ).order_by(Course.id).all()
+        assert len(courses) == 2
+        assert courses[0].course_duration_hours == 8
+        assert courses[0].course_cost == 40
+        assert courses[1].course_duration_hours == 24
+        assert courses[1].course_cost == 120
+        assert courses[1].currency is None
+
+
+def test_reporting_employee_candidates_only_reconcile_exact_company_identity(
+    authorization_env,
+):
+    client, test_session = authorization_env
+
+    def stage_reporting(employee_code, employee_name):
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "Reporting"
+        sheet.append(["Client reporting preamble"])
+        sheet.append(["HR Code", "Name", "Manager"])
+        sheet.append([employee_code, employee_name, "Unmatched manager source"])
+        content = BytesIO()
+        workbook.save(content)
+        response = client.post(
+            "/client-imports/staging",
+            data={
+                "workbook_kind": "managers_only",
+                "worksheet": "Reporting",
+            },
+            files={
+                "file": (
+                    "Training Management 2025 - Managers Only.xlsx",
+                    content.getvalue(),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+            headers=_headers(1),
+        )
+        assert response.status_code == 201, response.text
+        return response.json()["id"]
+
+    batch_id = stage_reporting("TM", "Employee TM")
+    row = client.get(
+        f"/client-imports/batches/{batch_id}/rows",
+        headers=_headers(1),
+    ).json()[0]
+    assert row["normalized_payload"]["employee_id_source"] == "TM"
+    assert row["review_status"] == "Pending"
+    corrected = client.patch(
+        f"/client-imports/rows/{row['id']}/correction",
+        json={
+            "normalized_payload": row["normalized_payload"],
+            "validation_issues": [],
+        },
+        headers=_headers(1),
+    )
+    assert corrected.status_code == 200
+    accepted = client.put(
+        f"/client-imports/rows/{row['id']}/review",
+        json={"review_status": "Accepted"},
+        headers=_headers(1),
+    )
+    assert accepted.status_code == 200
+    promoted = client.post(
+        f"/client-imports/batches/{batch_id}/promote",
+        headers=_headers(1),
+    )
+    assert promoted.status_code == 200, promoted.text
+    assert promoted.json()["created_rows"] == 0
+    assert promoted.json()["already_promoted_rows"] == 1
+
+    unmatched_batch = stage_reporting("UNKNOWN-001", "Unmatched Employee")
+    unmatched_row = client.get(
+        f"/client-imports/batches/{unmatched_batch}/rows",
+        headers=_headers(1),
+    ).json()[0]
+    correction = client.patch(
+        f"/client-imports/rows/{unmatched_row['id']}/correction",
+        json={
+            "normalized_payload": unmatched_row["normalized_payload"],
+            "validation_issues": [],
+        },
+        headers=_headers(1),
+    )
+    assert correction.status_code == 200
+    accepted = client.put(
+        f"/client-imports/rows/{unmatched_row['id']}/review",
+        json={"review_status": "Accepted"},
+        headers=_headers(1),
+    )
+    assert accepted.status_code == 200
+    unresolved = client.post(
+        f"/client-imports/batches/{unmatched_batch}/promote",
+        headers=_headers(1),
+    )
+    assert unresolved.status_code == 422
+    with test_session() as db:
+        assert db.query(Employee).filter(
+            Employee.company_id == 1,
+            Employee.employee_id == "UNKNOWN-001",
+        ).count() == 0
+
+
+def test_client_workbook_mapping_rejects_formula_cost_conflicts_and_aggregates():
+    from backend.app.services.client_workbook_import import (
+        classify_and_map_client_row,
+    )
+
+    classification, normalized, issues = classify_and_map_client_row(
+        "managers_only",
+        "Catalog",
+        2,
+        {
+            "Name": "Course",
+            "Content": None,
+            "Provider": "Provider",
+            "Category": "Technical",
+            "Certificate": "No",
+            "Duration (hrs)": 8,
+            "Delivery Style": "Online",
+            "Cost ($)": 10,
+            "Cost ($) Monetrary": 20,
+        },
+        "source-key",
+    )
+    assert classification == "Course Catalogue"
+    assert normalized is not None
+    assert normalized["course_cost"] is None
+    assert issues[0]["code"] == "conflicting_cost_columns"
+
+    formula_classification, formula_payload, formula_issues = (
+        classify_and_map_client_row(
+            "all_staff",
+            "Catalog",
+            2,
+            {
+                "Name": '=IMPORT("remote")',
+                "Duration (hrs)": 16,
+            },
+            "formula-key",
+        )
+    )
+    assert formula_classification == "Secondary Course Candidate"
+    assert formula_payload is None
+    assert formula_issues[0]["code"] == "formula_value_not_importable"
+
+    secondary_classification, secondary_payload, secondary_issues = (
+        classify_and_map_client_row(
+            "all_staff",
+            "Catalog",
+            3,
+            {
+                "Name": "Course",
+                "Duration (hrs)": 16,
+                "Category": "Technical",
+                "Delivery Style": "Online",
+            },
+            "secondary-key",
+        )
+    )
+    assert secondary_classification == "Secondary Course Candidate"
+    assert secondary_payload is not None
+    assert secondary_issues[0]["code"] == "secondary_catalogue_reconciliation_required"
+
+    artifact_classification, artifact_payload, artifact_issues = (
+        classify_and_map_client_row(
+            "all_staff",
+            "Catalog",
+            500,
+            {"Trainer 1": True, "Trainer 2": True},
+            "artifact-key",
+        )
+    )
+    assert artifact_classification == "Validation Artifact - Excluded"
+    assert artifact_payload is None
+    assert artifact_issues[0]["code"] == "non_course_validation_artifact"
+
+    planning_classification, _, planning_issues = classify_and_map_client_row(
+        "managers_only",
+        "Planning",
+        2,
+        {"Name": "Course", "Total Tainees": 20},
+        "planning-key",
+    )
+    assert planning_classification == "Planning Aggregate - Excluded"
+    assert planning_issues[0]["code"] == "aggregate_not_enrolment"
+
+
+def test_formula_cells_are_retained_as_provenance_but_not_mapped(
+    authorization_env,
+):
+    client, _ = authorization_env
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Catalog"
+    sheet.append(["Name", "Duration (hrs)", "Category", "Delivery Style"])
+    sheet.append(["=1+1", 16, "Technical", "Online"])
+    content = BytesIO()
+    workbook.save(content)
+
+    staged = client.post(
+        "/client-imports/staging",
+        data={"workbook_kind": "all_staff"},
+        files={
+            "file": (
+                "Training Catalog 2025 - All Staff.xlsx",
+                content.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+        headers=_headers(1),
+    )
+    assert staged.status_code == 201
+    row = client.get(
+        f"/client-imports/batches/{staged.json()['id']}/rows",
+        headers=_headers(1),
+    ).json()[0]
+    assert row["raw_payload"]["Name"] == "=1+1"
+    assert row["normalized_payload"] is None
+    assert row["row_classification"] == "Secondary Course Candidate"
+
+
+def test_client_framework_parser_preserves_preamble_and_column_provenance():
+    from backend.app.services.client_workbook_import import parse_client_workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Skill Matrix Definition"
+    sheet.append(["Levels summary", "Technical scale guidance"])
+    sheet.append(["Skill", "Who", None])
+    sheet.append(["Bootloader/OTA", "Owner", "Specialized"])
+    content = BytesIO()
+    workbook.save(content)
+
+    parsed = parse_client_workbook(
+        content.getvalue(),
+        "Skill Matrix.xlsx",
+        "skill_matrix",
+        "Skill Matrix Definition",
+    )
+    assert parsed["header_row"] == 2
+    assert parsed["row_numbers"] == [3]
+    assert parsed["columns"] == ["Skill", "Who", "Column C"]
+    assert parsed["column_map"][2] == {
+        "source_column": "C",
+        "header": "Column C",
+    }
+    assert parsed["preamble_rows"] == [{
+        "row_number": 1,
+        "values": {"A": "Levels summary", "B": "Technical scale guidance"},
+    }]
+
+
+def test_skill_matrix_import_promotes_scoped_framework_data_idempotently(
+    authorization_env,
+):
+    client, test_session = authorization_env
+    workbook = Workbook()
+
+    technical = workbook.active
+    technical.title = "Skill Matrix Definition"
+    technical.append(["Technical levels"])
+    technical.append([
+        "Skill", "Who", "Activity", "Technical Training", None,
+        "L0 (Scored points: 0)", "L1 (Scored points: 1)",
+        "L2 (Scored points: 4)", "L3 (Scored points: 8)",
+        "L4 (Scored points: 12)",
+    ])
+    for skill, category in [("Skill Alpha", "Core Skill"), ("Skill Beta", "Specialized Skill")]:
+        technical.append([
+            skill, "Source owner", None, None, category,
+            "L0 definition", "L1 definition", "L2 definition",
+            "L3 definition", None,
+        ])
+
+    topics = workbook.create_sheet("Help File")
+    topics.append(["Skill", "Technical Topic", "Definition"])
+    topics.append(["Skill Alpha", "Common topic", "Alpha context"])
+    topics.append(["Skill Beta", "Common topic", "Beta context"])
+
+    soft = workbook.create_sheet("Soft Skills competences")
+    soft.append([
+        None, "Competency Framework", "Level 1", "Level 2", "Level 3",
+        "Level 4", "Level 5",
+    ])
+    soft.append([
+        None, "Communication", "Soft 1", "Soft 2", "Soft 3", "Soft 4", "Soft 5",
+    ])
+
+    requirements = workbook.create_sheet("Soft Skills reqtitle")
+    requirements.append([
+        "SW", "Competency/ Title", "Junior Engineer", None,
+        "Senior Engineer", None,
+    ])
+    requirements.append([
+        "1", "Communication", 1, "Junior expectation", 3, "Senior expectation",
+    ])
+
+    tracks = workbook.create_sheet("Titles vs Levels")
+    tracks.append(["Expert track source"])
+    tracks.append([
+        None, "Experts' tracks",
+        "Requriements(overall 13 scored core skill points among them:",
+    ])
+    tracks.append([None, "Classic AUTOSAR", "Unconfirmed source rule"])
+
+    assessors = workbook.create_sheet("Assessors list")
+    assessors.append(["Skill/Job Profile", "Assessor A", None])
+    assessors.append(["Skill Alpha", True, "L2"])
+
+    content = BytesIO()
+    workbook.save(content)
+    workbook_bytes = content.getvalue()
+    mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+    def stage_and_approve(sheet_name):
+        response = client.post(
+            "/client-imports/staging",
+            data={
+                "workbook_kind": "skill_matrix",
+                "worksheet": sheet_name,
+            },
+            files={"file": ("Skill Matrix.xlsx", workbook_bytes, mime)},
+            headers=_headers(1),
+        )
+        assert response.status_code == 201, response.text
+        batch_id = response.json()["id"]
+        rows = client.get(
+            f"/client-imports/batches/{batch_id}/rows",
+            headers=_headers(1),
+        ).json()
+        for row in rows:
+            if row["normalized_payload"] is not None:
+                reviewed = client.put(
+                    f"/client-imports/rows/{row['id']}/review",
+                    json={"review_status": "Accepted"},
+                    headers=_headers(1),
+                )
+                assert reviewed.status_code == 200, reviewed.text
+            else:
+                rejected = client.put(
+                    f"/client-imports/rows/{row['id']}/review",
+                    json={"review_status": "Rejected"},
+                    headers=_headers(1),
+                )
+                assert rejected.status_code == 200, rejected.text
+        promoted = client.post(
+            f"/client-imports/batches/{batch_id}/promote",
+            headers=_headers(1),
+        )
+        assert promoted.status_code == 200, promoted.text
+        return batch_id, promoted.json()
+
+    technical_batch, technical_promotion = stage_and_approve("Skill Matrix Definition")
+    assert technical_promotion["created_rows"] == 2
+    _, topic_promotion = stage_and_approve("Help File")
+    assert topic_promotion["created_rows"] == 2
+    _, soft_promotion = stage_and_approve("Soft Skills competences")
+    assert soft_promotion["created_rows"] == 1
+    _, requirement_promotion = stage_and_approve("Soft Skills reqtitle")
+    assert requirement_promotion["created_rows"] == 2
+    _, track_promotion = stage_and_approve("Titles vs Levels")
+    assert track_promotion["created_rows"] == 1
+    _, assessor_promotion = stage_and_approve("Assessors list")
+    assert assessor_promotion["created_rows"] == 1
+
+    repeated = client.post(
+        f"/client-imports/batches/{technical_batch}/promote",
+        headers=_headers(1),
+    )
+    assert repeated.status_code == 200
+    assert repeated.json()["created_rows"] == 0
+    assert repeated.json()["already_promoted_rows"] == 2
+
+    with test_session() as db:
+        from backend.app.db.competency_framework import (
+            AssessorAuthorization,
+            CareerTrack,
+            CompetencyFrameworkVersion,
+            CompetencyLevel,
+            CompetencyLevelDefinition,
+            CompetencyProfileRequirement,
+            CompetencyScale,
+            CompetencyTopic,
+            FrameworkCompetency,
+        )
+
+        framework = db.query(CompetencyFrameworkVersion).filter(
+            CompetencyFrameworkVersion.company_id == 1,
+        ).one()
+        technical_scale = db.query(CompetencyScale).filter(
+            CompetencyScale.framework_version_id == framework.id,
+            CompetencyScale.scale_kind == "Technical",
+        ).one()
+        technical_levels = db.query(CompetencyLevel).filter(
+            CompetencyLevel.scale_id == technical_scale.id,
+        ).order_by(CompetencyLevel.order_index).all()
+        assert [int(level.points) for level in technical_levels] == [0, 1, 4, 8, 12]
+        assert framework.core_rule_enabled is False
+        assert framework.experience_overlap_rule_enabled is False
+
+        alpha = db.query(FrameworkCompetency).filter_by(
+            framework_version_id=framework.id,
+            competency_name="Skill Alpha",
+        ).one()
+        alpha_definitions = db.query(CompetencyLevelDefinition).filter_by(
+            competency_id=alpha.id,
+        ).all()
+        l4 = next(
+            definition for definition in alpha_definitions
+            if definition.source_column == "L4"
+        )
+        assert l4.definition is None
+        assert l4.definition_complete is False
+        assert l4.source_row == 3
+
+        same_named_topics = db.query(CompetencyTopic).filter_by(
+            topic_name="Common topic",
+        ).all()
+        assert len(same_named_topics) == 2
+        assert len({topic.competency_id for topic in same_named_topics}) == 2
+        assert db.query(CompetencyProfileRequirement).count() == 2
+        track = db.query(CareerTrack).filter_by(track_name="Classic AUTOSAR").one()
+        assert track.rule_status == "Unconfirmed"
+        assert track.core_points_threshold is None
+        assert track.core_rule_enabled is False
+        authorization = db.query(AssessorAuthorization).one()
+        assert authorization.assessor_user_id is None
+        assert authorization.authorization_status == "Pending Review"
+        assert authorization.is_active is False
+
+    framework_response = client.get(
+        "/competency-frameworks/",
+        headers=_headers(1),
+    )
+    assert framework_response.status_code == 200
+    framework_id = framework_response.json()[0]["id"]
+    framework_detail = client.get(
+        f"/competency-frameworks/{framework_id}",
+        headers=_headers(1),
+    )
+    assert framework_detail.status_code == 200
+    imported_alpha = next(
+        item for item in framework_detail.json()["competencies"]
+        if item["competency_name"] == "Skill Alpha"
+    )
+    assert any(
+        item["level_code"] == "L4" and not item["definition_complete"]
+        for item in imported_alpha["level_definitions"]
+    )
+    owner_link = client.patch(
+        f"/competency-frameworks/{framework_id}/competencies/{imported_alpha['id']}/owner",
+        json={"employee_id": 10},
+        headers=_headers(1),
+    )
+    assert owner_link.status_code == 200
+    assert owner_link.json()["owner_employee_id"] == 10
+    assert owner_link.json()["owner_source"] == "Source owner"
+    foreign_owner = client.patch(
+        f"/competency-frameworks/{framework_id}/competencies/{imported_alpha['id']}/owner",
+        json={"employee_id": 21},
+        headers=_headers(1),
+    )
+    assert foreign_owner.status_code == 404
+    assert framework_detail.json()["career_tracks"][0]["rule_status"] == "Unconfirmed"
+    authorizations = client.get(
+        f"/competency-frameworks/{framework_id}/assessor-authorizations",
+        headers=_headers(1),
+    )
+    assert authorizations.status_code == 200
+    authorization = authorizations.json()[0]
+    assert authorization["assessor_user_id"] is None
+    linked = client.patch(
+        f"/competency-frameworks/{framework_id}/assessor-authorizations/"
+        f"{authorization['id']}/reconcile",
+        json={"assessor_user_id": 1},
+        headers=_headers(1),
+    )
+    assert linked.status_code == 200
+    assert linked.json()["authorization_status"] == "Pending Review"
+    assert linked.json()["is_active"] is False
+    approved = client.put(
+        f"/competency-frameworks/{framework_id}/assessor-authorizations/"
+        f"{authorization['id']}/review",
+        json={"authorization_status": "Approved"},
+        headers=_headers(1),
+    )
+    assert approved.status_code == 200
+    assert approved.json()["is_active"] is True
+
+
+def test_certificate_issuance_requires_completed_certificate_course(
+    authorization_env,
+):
+    client, test_session = authorization_env
+    with test_session() as db:
+        db.query(Course).filter(Course.id == 1).update(
+            {"provides_certificate": True}
+        )
+        db.commit()
+
+    incomplete = client.post(
+        "/course-certificates/enrollments/1?company_id=1",
+        json={"certificate_number": "CERT-1"},
+        headers=_headers(1),
+    )
+    assert incomplete.status_code == 409
+
+    issued = client.post(
+        "/course-certificates/enrollments/4?company_id=1",
+        json={"certificate_number": "CERT-4"},
+        headers=_headers(1),
+    )
+    assert issued.status_code == 201
+    assert issued.json()["enrollment_id"] == 4
+    assert issued.json()["certificate_number"] == "CERT-4"
+
+    duplicate = client.post(
+        "/course-certificates/enrollments/4?company_id=1",
+        json={"certificate_number": "CERT-4"},
+        headers=_headers(1),
+    )
+    assert duplicate.status_code == 409

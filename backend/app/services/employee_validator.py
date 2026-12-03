@@ -297,8 +297,19 @@ def validate_employee_rows(
         # Collect employee IDs for duplicate detection.
         employee_id = employee.get("employee_id")
 
-        if employee_id:
-            employee_id = str(employee_id).strip()
+        if employee_id is not None and not isinstance(employee_id, str):
+            row_errors.append({
+                "row_number": row_number,
+                "field": "employee_id",
+                "type": "invalid_value",
+                "message": (
+                    "Employee ID must be text. Numeric identifiers may have "
+                    "lost leading zeros."
+                ),
+                "raw_value": employee_id,
+            })
+        elif employee_id:
+            employee_id = employee_id.strip()
             employee["employee_id"] = employee_id
 
             employee_id_rows.setdefault(employee_id, []).append(

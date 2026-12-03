@@ -17,6 +17,9 @@ const companyScopedPaths = [
   "/api/enrollment-assessments",
   "/api/session-attendance",
   "/api/session-feedback",
+  "/api/competency-frameworks",
+  "/api/client-imports",
+  "/api/course-certificates",
 ];
 
 export function setActiveCompanyId(companyId: number | null) {

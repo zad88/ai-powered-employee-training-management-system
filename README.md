@@ -16,8 +16,12 @@ not configured.
 
 ## Database and manager-link setup
 
-After backing up the database, review pending Alembic migrations and apply them
-during a controlled deployment with `python -m alembic upgrade head`. Migration
+After backing up an existing database, review pending Alembic migrations and
+apply them during a controlled deployment with `python -m alembic upgrade head`.
+The checked-in chain assumes that legacy `companies` and `employees` tables
+already exist. For a fresh database, use the explicit-target initializer below;
+it creates only those missing baseline tables and then runs the full migration
+chain. Migration
 `82b71d3a9e40` requires exactly one membership per existing user, no duplicate
 employee links, and unique emails after trimming and case normalization. It
 stops rather than altering conflicting records. Review and resolve conflicts
@@ -41,6 +45,99 @@ Confirmed gaps cover only configured requirements and are not a complete
 measure of employee performance. AI findings and actions are selected from
 backend-generated aggregate facts; free-form claims and new skill suggestions
 are not generated. Recommendations still require human review.
+
+## Client competency framework and training workflows
+
+The additive migration `b6c48371fd2a` introduces company-specific, versioned
+competency frameworks, separate technical and soft-skill scales, competency
+topics, career tracks, assessor authorizations, evidence, and client-workbook
+staging provenance. It does not reinterpret existing generic integer skill
+assessments or job requirements as client L0-L4 or soft-skill values. Create
+and review new framework definitions independently; publish a version only
+after its source definitions and authorizations have been checked. Migration
+`c9f8d2a17b40` adds competency-specific level definitions and explicit soft-skill
+profile requirements.
+
+Framework TNA uses approved framework requirements and approved confirmed
+assessments. Missing assessments remain distinct from confirmed skill gaps.
+The client's Core-point and experience-overlap rules remain disabled until
+their exact interpretation is confirmed. AI course-to-competency suggestions
+are pending until a human approves them; only approved mappings may be used
+for official recommendations. Training attendance, course assessments, and
+certificates do not automatically change competency proficiency.
+
+The **Client Data Staging** workflow records workbook checksums, worksheet,
+source row, raw values, and review decisions. Managers Only `Catalog` rows can
+be promoted to company courses with stable source keys; duplicate titles and
+different durations/costs remain distinct, and currency is not inferred.
+All Staff is treated as secondary: exact-title company matches are displayed
+for review, and a reviewer must explicitly mark each row as already represented
+or add it as a distinct course. No primary course is overwritten. Formula
+values are not mapped; a reviewer must supply corrected literal values before
+promotion.
+
+Skill Matrix promotion creates a draft framework with separate technical
+L0-L4 and soft-skill Level 1-5 scales. Technical points are 0, 1, 4, 8, and 12.
+Per-competency level definitions and topic rows retain source provenance;
+missing technical L4 definitions remain incomplete. Exact parent-skill matches
+are required for topics. Soft job-title requirements are imported as explicit
+profile-level requirements. Career-track source text is preserved, but its
+threshold/experience rules remain unconfirmed and disabled. Assessor rows
+promote only as inactive pending authorizations; a company account must be
+explicitly linked before a reviewer can approve them. The 14 technical names
+without category/level definitions remain pending correction.
+
+Managers Only Reporting rows 3-53 can only be reconciled to an existing
+employee by exact company HR Code and exact normalized name; this workbook
+does not create employees or infer manager links. Rows 54-57 and summary rows
+are excluded. Planning rows remain aggregates and are never converted into
+individual enrolments. Blank assessment templates are not imported as evidence.
+These controls do not constitute a complete client pilot import; unresolved
+identities and source gaps require human follow-up.
+
+The **Training Execution** page uses the existing session and enrollment APIs
+for approval, progress, attendance, course assessments, certificates, and
+feedback. Scheduled sessions are visible to same-company users so they can be
+discovered before enrolment; assignments, attendance, and enrollment details
+remain restricted by company and role. **Reports** combines visible employee,
+course, enrollment, plan, and deterministic TNA data. Its totals reflect the
+current user's permitted records and are not a substitute for an audited
+financial export.
+
+## Competency framework authority and ESCO retirement
+
+The company-specific, versioned competency framework is the authoritative
+source for client competencies, proficiency levels, job requirements,
+assessments, and framework-aware TNA. ESCO occupation browsing, ingestion,
+synchronization, and occupation-to-job-title mapping are not part of the active
+application. The old `/skills` page redirects to the company framework.
+
+Legacy generic skill, assessment, and requirement records remain supported for
+backward compatibility; they are not used to define or populate the client
+framework. No ESCO lookup or synchronization is required by framework,
+training, planning, execution, or reporting workflows.
+
+Historical Alembic migrations are intentionally unchanged. They create legacy
+ESCO tables and nullable source columns on fresh databases, and existing
+databases may contain ESCO records. The application no longer maps or accesses
+those ESCO tables/columns; they are preserved rather than dropped because their
+contents have not been inspected and no database data should be destroyed as
+part of this removal. No database migration is required for the application
+code change.
+
+To initialize a fresh database, pass its URL explicitly; the initializer never
+falls back to the configured `.env` database:
+
+```powershell
+python -m backend.scripts.initialize_database --database-url "postgresql+psycopg2://USER:PASSWORD@HOST:PORT/DB"
+```
+
+The script creates only the legacy baseline `companies` and `employees` tables
+when missing, then invokes Alembic through `head`. Existing tables are not
+recreated or altered by the bootstrap step. The full migration chain was
+validated on a disposable PostgreSQL database from fresh initialization,
+re-run against an existing initialized database with a sentinel record, and
+downgrade/re-upgrade of `c9f8d2a17b40`. No configured database was used.
 
 ## Access-token revocation
 

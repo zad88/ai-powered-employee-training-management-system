@@ -6,6 +6,7 @@ import { useAuth } from "../../components/auth-provider";
 
 type TNAData = {
   company_id: number;
+  framework_version_id?: number;
   analysis_date: string;
   summary: {
     active_employees: number;
@@ -18,7 +19,26 @@ type TNAData = {
   };
   position_analysis: PositionAnalysis[];
   department_analysis: DepartmentAnalysis[];
+  employee_analysis?: Array<{
+    employee_id: number;
+    employee_code: string;
+    employee_name: string;
+    job_title: string;
+    skills: Array<{
+      competency_name?: string;
+      skill_name?: string;
+      required_level_code?: string;
+      current_level_code?: string | null;
+      required_points?: string | number | null;
+      current_points?: string | number | null;
+      gap_levels?: number | null;
+      gap_points?: string | number | null;
+      status: string;
+    }>;
+  }>;
 };
+
+type FrameworkVersion = { id: number; framework_name: string; version_label: string; status: string };
 
 type PositionAnalysis = {
   job_title: string;
@@ -58,6 +78,8 @@ export default function TNADashboard() {
   const canGenerateAnalysis =
     activeMembership !== null && activeMembership.role !== "Employee";
   const [data, setData] = useState<TNAData | null>(null);
+  const [frameworks, setFrameworks] = useState<FrameworkVersion[]>([]);
+  const [frameworkVersionId, setFrameworkVersionId] = useState("");
   const [insights, setInsights] = useState<AIInsights | null>(null);
   const [loading, setLoading] = useState(true);
   const [aiLoading, setAiLoading] = useState(false);
@@ -70,7 +92,10 @@ export default function TNADashboard() {
     setError("");
 
     try {
-      const response = await authenticatedFetch("/api/tna");
+      const tnaUrl = frameworkVersionId
+        ? `/api/tna?framework_version_id=${frameworkVersionId}`
+        : "/api/tna";
+      const response = await authenticatedFetch(tnaUrl);
 
       if (!response.ok) {
         throw new Error(`Unable to load TNA data (${response.status}).`);
@@ -84,6 +109,22 @@ export default function TNADashboard() {
     } finally {
       setLoading(false);
     }
+  }, [frameworkVersionId]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await authenticatedFetch("/api/competency-frameworks/");
+        if (!response.ok) throw new Error(await response.text() || "Unable to load frameworks.");
+        const result = await response.json();
+        const published = (Array.isArray(result) ? result : [])
+          .filter((item: FrameworkVersion) => item.status === "Published");
+        setFrameworks(published);
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : "Unable to load frameworks.");
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, []);
 
   useEffect(() => {
@@ -98,7 +139,9 @@ export default function TNADashboard() {
 
     try {
       const response = await authenticatedFetch(
-        "/api/tna/ai-analysis",
+        frameworkVersionId
+          ? `/api/tna/ai-analysis?framework_version_id=${frameworkVersionId}`
+          : "/api/tna/ai-analysis",
         { method: "POST" }
       );
 
@@ -153,6 +196,25 @@ export default function TNADashboard() {
           {loading ? "Refreshing..." : "? Refresh data"}
         </button>
       </header>
+
+      <label className="tna-framework-select">
+        TNA basis
+        <select
+          value={frameworkVersionId}
+          onChange={(event) => {
+            setFrameworkVersionId(event.target.value);
+            setData(null);
+            setInsights(null);
+          }}
+        >
+          <option value="">Legacy requirements and assessments</option>
+          {frameworks.map((framework) => (
+            <option key={framework.id} value={framework.id}>
+              {framework.framework_name} · {framework.version_label}
+            </option>
+          ))}
+        </select>
+      </label>
 
       {error && (
         <div className="tna-alert tna-alert-error">
@@ -258,6 +320,58 @@ export default function TNADashboard() {
               </table>
             </div>
           </section>
+
+          {data.employee_analysis && (
+            <section className="tna-section">
+              <div className="tna-section-heading">
+                <div>
+                  <h2>Employee competency gaps</h2>
+                  <p>Only confirmed levels from approved framework assessments are used.</p>
+                </div>
+              </div>
+              <div className="tna-table-wrap">
+                <table className="tna-table">
+                  <thead>
+                    <tr>
+                      <th>Employee</th>
+                      <th>Competency</th>
+                      <th>Required level</th>
+                      <th>Confirmed level</th>
+                      <th>Required points</th>
+                      <th>Current points</th>
+                      <th>Level gap</th>
+                      <th>Points gap</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.employee_analysis.flatMap((employee) =>
+                      employee.skills.map((skill, index) => (
+                        <tr key={`${employee.employee_id}-${skill.competency_name ?? skill.skill_name}-${index}`}>
+                          <td>{employee.employee_name} · {employee.employee_code}</td>
+                          <td className="tna-position-name">{skill.competency_name ?? skill.skill_name}</td>
+                          <td>{skill.required_level_code ?? "—"}</td>
+                          <td>{skill.current_level_code ?? "Assessment needed"}</td>
+                          <td>{skill.required_points ?? "—"}</td>
+                          <td>{skill.current_points ?? "—"}</td>
+                          <td>{skill.gap_levels ?? "—"}</td>
+                          <td>{skill.gap_points ?? "—"}</td>
+                          <td>
+                            <span className={`tna-status ${skill.status === "Meets Requirement" ? "tna-status-good" : "tna-status-warning"}`}>
+                              {skill.status}
+                            </span>
+                          </td>
+                        </tr>
+                      )),
+                    )}
+                    {data.employee_analysis.every((employee) => employee.skills.length === 0) && (
+                      <tr><td colSpan={9}>No configured competency requirements are available.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
 
           <section className="tna-section">
             <div className="tna-section-heading">

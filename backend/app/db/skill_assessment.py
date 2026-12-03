@@ -1,9 +1,11 @@
 ﻿from datetime import date
 
 from sqlalchemy import (
+    CheckConstraint,
     Date,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Integer,
     String,
     Text,
@@ -15,6 +17,26 @@ from backend.app.db.base import Base
 
 class SkillAssessment(Base):
     __tablename__ = "skill_assessments"
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["competency_id", "company_id"],
+            ["framework_competencies.id", "framework_competencies.company_id"],
+            ondelete="RESTRICT",
+            name="fk_assessment_competency_company",
+        ),
+        CheckConstraint(
+            "(skill_id IS NOT NULL AND proficiency_level IS NOT NULL "
+            "AND competency_id IS NULL) OR "
+            "(skill_id IS NULL AND proficiency_level IS NULL "
+            "AND competency_id IS NOT NULL AND "
+            "(self_assessed_level_id IS NOT NULL OR "
+            "manager_assessed_level_id IS NOT NULL OR "
+            "assessor_evaluation_level_id IS NOT NULL OR "
+            "confirmed_level_id IS NOT NULL))",
+            name="ck_assessment_legacy_or_framework",
+        ),
+    )
 
     assessment_id: Mapped[int] = mapped_column(
         primary_key=True,
@@ -50,14 +72,55 @@ class SkillAssessment(Base):
         nullable=True,
     )
 
-    skill_id: Mapped[int] = mapped_column(
+    skill_id: Mapped[int | None] = mapped_column(
         ForeignKey("skills.skill_id"),
-        nullable=False
+        nullable=True
     )
 
-    proficiency_level: Mapped[int] = mapped_column(
+    proficiency_level: Mapped[int | None] = mapped_column(
         Integer,
-        nullable=False
+        nullable=True
+    )
+
+    competency_id: Mapped[int | None] = mapped_column(
+        ForeignKey("framework_competencies.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+
+    self_assessed_level_id: Mapped[int | None] = mapped_column(
+        ForeignKey("competency_levels.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+
+    manager_assessed_level_id: Mapped[int | None] = mapped_column(
+        ForeignKey("competency_levels.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+
+    assessor_evaluation_level_id: Mapped[int | None] = mapped_column(
+        ForeignKey("competency_levels.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+
+    confirmed_level_id: Mapped[int | None] = mapped_column(
+        ForeignKey("competency_levels.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+
+    nominated_assessor_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.user_id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+
+    manager_feedback: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
+    mentoring_or_lectures: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
     )
 
     assessment_source: Mapped[str] = mapped_column(
@@ -101,6 +164,11 @@ class SkillAssessment(Base):
         nullable=True
     )
 
+    review_comments: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
+
     evidence_status: Mapped[str] = mapped_column(
         String(30),
         nullable=False,
@@ -111,6 +179,13 @@ class SkillAssessment(Base):
         "Employee",
         back_populates="skill_assessments",
         foreign_keys=[employee_id],
+    )
+
+    topic_evidence: Mapped[list["CompetencyAssessmentTopicEvidence"]] = relationship(
+        "CompetencyAssessmentTopicEvidence",
+        back_populates="assessment",
+        cascade="all, delete-orphan",
+        order_by="CompetencyAssessmentTopicEvidence.id",
     )
 
     skill = relationship(

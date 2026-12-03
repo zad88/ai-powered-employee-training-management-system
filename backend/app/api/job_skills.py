@@ -13,6 +13,12 @@ from backend.app.db.job_skill import JobSkill
 from backend.app.db.skill import Skill
 from backend.app.db.employee import Employee
 from backend.app.db.company import Company
+from backend.app.db.competency_framework import (
+    CompetencyFrameworkVersion,
+    CompetencyLevel,
+    CompetencyScale,
+    FrameworkCompetency,
+)
 from backend.app.schemas.job_skill import (
     JobSkillCreate,
     JobSkillUpdate,
@@ -44,6 +50,42 @@ def _visible_job_titles(
     }
 
 
+def _validate_framework_requirement(
+    competency_id: int,
+    required_level_id: int,
+    company_id: int,
+    db: Session,
+) -> None:
+    competency = db.query(FrameworkCompetency).filter(
+        FrameworkCompetency.id == competency_id,
+        FrameworkCompetency.company_id == company_id,
+    ).first()
+    if competency is None:
+        raise HTTPException(404, "Competency not found in this company.")
+    framework = db.query(CompetencyFrameworkVersion).filter(
+        CompetencyFrameworkVersion.id == competency.framework_version_id,
+        CompetencyFrameworkVersion.company_id == company_id,
+    ).first()
+    if framework is None or framework.status != "Published":
+        raise HTTPException(
+            409,
+            "Job requirements require a published competency framework.",
+        )
+    level = db.query(CompetencyLevel).join(
+        CompetencyScale,
+        CompetencyScale.id == CompetencyLevel.scale_id,
+    ).filter(
+        CompetencyLevel.id == required_level_id,
+        CompetencyLevel.scale_id == competency.scale_id,
+        CompetencyScale.framework_version_id == framework.id,
+    ).first()
+    if level is None:
+        raise HTTPException(
+            422,
+            "Required level must belong to the competency's proficiency scale.",
+        )
+
+
 # 1. CREATE JOB REQUIREMENT
 @router.post("/", response_model=JobSkillResponse, status_code=201)
 def create_job_skill(
@@ -51,27 +93,44 @@ def create_job_skill(
     company_id: int,
     db: Session = Depends(get_db)
 ):
-    skill = db.query(Skill).filter(
-        Skill.skill_id == requirement_data.skill_id
-    ).first()
-
-    if skill is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Skill not found"
+    if requirement_data.skill_id is not None:
+        skill = db.query(Skill).filter(
+            Skill.skill_id == requirement_data.skill_id
+        ).first()
+        if skill is None:
+            raise HTTPException(404, "Skill not found")
+    else:
+        if (
+            requirement_data.competency_id is None
+            or requirement_data.required_level_id is None
+        ):
+            raise HTTPException(422, "Framework requirement fields are required.")
+        _validate_framework_requirement(
+            requirement_data.competency_id,
+            requirement_data.required_level_id,
+            company_id,
+            db,
         )
 
-    # Serialize requirement creation with ESCO review for the same company.
+    # Serialize duplicate checks for this company's job requirements.
     db.query(Company.company_id).filter(
         Company.company_id == company_id
     ).with_for_update().one()
 
-    existing_requirement = db.query(JobSkill).filter(
+    existing_query = db.query(JobSkill).filter(
         JobSkill.company_id == company_id,
         func.lower(func.trim(JobSkill.job_title))
         == requirement_data.job_title.strip().lower(),
-        JobSkill.skill_id == requirement_data.skill_id
-    ).first()
+    )
+    if requirement_data.skill_id is not None:
+        existing_query = existing_query.filter(
+            JobSkill.skill_id == requirement_data.skill_id
+        )
+    else:
+        existing_query = existing_query.filter(
+            JobSkill.competency_id == requirement_data.competency_id
+        )
+    existing_requirement = existing_query.first()
 
     if existing_requirement:
         raise HTTPException(
@@ -167,6 +226,25 @@ def update_job_skill(
         )
 
     update_data = requirement_data.model_dump(exclude_unset=True)
+
+    if requirement.competency_id is not None:
+        if "required_proficiency" in update_data:
+            raise HTTPException(
+                422,
+                "Framework requirements use configured level identifiers.",
+            )
+        if "required_level_id" in update_data:
+            _validate_framework_requirement(
+                requirement.competency_id,
+                update_data["required_level_id"],
+                company_id,
+                db,
+            )
+    elif "required_level_id" in update_data:
+        raise HTTPException(
+            422,
+            "Legacy requirements use generic integer proficiency values.",
+        )
 
     for field, value in update_data.items():
         setattr(requirement, field, value)

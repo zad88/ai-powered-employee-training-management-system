@@ -1,6 +1,7 @@
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from backend.app.api.dependencies import (
@@ -51,6 +52,13 @@ def _ensure_session_visible(
 ) -> None:
     employee_ids = allowed_employee_ids(context, db)
     if employee_ids is None:
+        return
+    available_session = db.query(CourseSession.session_id).filter(
+        CourseSession.session_id == session_id,
+        CourseSession.company_id == company_id,
+        CourseSession.session_status == "Scheduled",
+    ).first()
+    if available_session is not None:
         return
     enrollment = db.query(Enrollment.enrollment_id).join(
         CourseSession,
@@ -114,14 +122,20 @@ def get_course_sessions(
     query = _session_query(db, company_id)
     employee_ids = allowed_employee_ids(context, db)
     if employee_ids is not None:
-        query = query.join(
+        query = query.outerjoin(
             Enrollment,
-            Enrollment.session_id == CourseSession.session_id,
+            and_(
+                Enrollment.session_id == CourseSession.session_id,
+                Enrollment.company_id == company_id,
+                Enrollment.course_id == CourseSession.course_id,
+                Enrollment.employee_id.in_(employee_ids),
+                Enrollment.status.in_(ASSIGNED_ENROLLMENT_STATUSES),
+            ),
         ).filter(
-            Enrollment.company_id == company_id,
-            Enrollment.course_id == CourseSession.course_id,
-            Enrollment.status.in_(ASSIGNED_ENROLLMENT_STATUSES),
-            Enrollment.employee_id.in_(employee_ids),
+            or_(
+                CourseSession.session_status == "Scheduled",
+                Enrollment.enrollment_id.is_not(None),
+            )
         ).distinct()
 
     if course_id is not None:

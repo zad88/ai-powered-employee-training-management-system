@@ -30,6 +30,11 @@ class Employee(Base):
             "email",
             name="uq_employee_company_email"
         ),
+        UniqueConstraint(
+            "id",
+            "company_id",
+            name="uq_employee_id_company",
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True, index=True)

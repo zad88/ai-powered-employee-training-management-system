@@ -83,7 +83,7 @@ export default function Dashboard() {
         <a href="/imports" className="nav-item">▤ <span>Employee Imports</span></a>
         <div className="nav-label nav-spaced">MANAGEMENT</div>
         <div className="nav-item">♙ <span>Employees</span></div>
-        <a href="/skills" className="nav-item">? <span>Skills</span></a>
+        <a href="/frameworks" className="nav-item">◇ <span>Competency Framework</span></a>
         <div className="nav-item">▣ <span>Courses</span></div>
         <a href="/assessments" className="nav-item">? <span>Assessments</span></a>
         <a href="/job-requirements" className="nav-item">◇ <span>Job Requirements</span></a>
@@ -191,14 +191,14 @@ export default function Dashboard() {
               <div className="module-link">Open module →</div>
             </a>
 
-            <a href="/skills" className="module-card available-module">
+            <a href="/frameworks" className="module-card available-module">
               <div className="module-card-top">
                 <span className="module-icon">?</span>
                 <span className="module-status available-status">Available</span>
               </div>
               <div className="module-stage">DEFINITION</div>
-              <h3>Skills Management</h3>
-              <p>Explore the skill catalogue, categories, competencies and proficiency reference information.</p>
+              <h3>Company Competency Framework</h3>
+              <p>Manage versioned company competencies, proficiency scales and framework requirements.</p>
               <div className="module-link">Open module ?</div>
             </a>
 

@@ -201,7 +201,7 @@ export default function EmployeeSkillsPage() {
 
         <div className="nav-label nav-spaced">MANAGEMENT</div>
         <Link href="/employees" className="nav-item">♙ <span>Employees</span></Link>
-        <Link href="/skills" className="nav-item">◇ <span>Skills</span></Link>
+        <Link href="/frameworks" className="nav-item">◇ <span>Competency Framework</span></Link>
         <Link href="/employee-skills" className="nav-item active">▣ <span>Employee Skills</span></Link>
         <div className="nav-item">▣ <span>Courses</span></div>
         <div className="nav-item">⌕ <span>Training Needs</span></div>

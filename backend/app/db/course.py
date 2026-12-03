@@ -6,6 +6,7 @@ from sqlalchemy import (
     Date,
     Float,
     ForeignKey,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -24,6 +25,11 @@ class Course(Base):
             "course_id",
             name="uq_company_course"
         ),
+        UniqueConstraint(
+            "company_id",
+            "source_key",
+            name="uq_company_course_source_key",
+        ),
     )
 
     id: Mapped[int] = mapped_column(
@@ -40,6 +46,31 @@ class Course(Base):
     course_id: Mapped[str] = mapped_column(
         String(100),
         nullable=False
+    )
+
+    source_key: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+    )
+
+    source_workbook: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+    )
+
+    source_worksheet: Mapped[str | None] = mapped_column(
+        String(150),
+        nullable=True,
+    )
+
+    source_row: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+    )
+
+    trainer_names: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
     )
 
     course_title: Mapped[str] = mapped_column(
