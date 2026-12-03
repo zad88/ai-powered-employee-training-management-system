@@ -1,5 +1,181 @@
 # AI-Powered Employee Training Management System
 
+Company-scoped employee training management with a versioned competency
+framework as the authoritative source for competencies and job requirements.
+The application supports HR data import, competency assessment, deterministic
+Training Needs Analysis (TNA), recommendations from the company course
+catalogue, training plans, execution tracking, and operational reports.
+
+## Objectives and workflows
+
+- Maintain company-specific competency framework versions, technical and
+  soft-skill scales, competency topics, owners, job-title requirements, career
+  tracks, and assessor authorizations.
+- Collect employee self-assessments, manager feedback, assessor evaluations,
+  evidence, and human review. Approved framework assessments are distinct from
+  legacy generic skill records.
+- Calculate TNA from approved requirements and eligible assessment evidence.
+  Missing requirements or evidence are reported as unknown/incomplete rather
+  than treated as confirmed skill gaps.
+- Suggest mappings between competencies and existing company courses. AI may
+  propose a mapping for review; only approved mappings for active catalogue
+  courses are used for recommendations. The system does not generate courses.
+- Create draft training plans, add catalogue courses, and track plan approval
+  and activation. Training execution uses course sessions, enrolments,
+  attendance, course assessments, certificates, and feedback.
+- Show operational report summaries from records the signed-in user is allowed
+  to access. These summaries are not audited financial or compliance exports.
+
+## Architecture and technology
+
+- **Backend:** Python, FastAPI, Pydantic, SQLAlchemy, Alembic, and PostgreSQL.
+  The API is organized into routers, schemas, database models, services, and
+  the TNA agent under `backend/app/`.
+- **Frontend:** Next.js App Router, React, and TypeScript under
+  `frontend/src/app/`, with shared components and authenticated API helpers.
+- **AI:** LangGraph coordinates the TNA insight workflow; LangChain/OpenAI
+  support TNA insight selection and course-to-competency suggestions. Backend
+  code deterministically calculates official TNA findings and validates AI
+  output. AI may select among verified facts for summaries; it does not
+  calculate official skill gaps, set competency levels, approve requirements,
+  or make HR decisions. AI endpoints require `OPENAI_API_KEY`; deterministic
+  workflows do not.
+- **Database:** PostgreSQL via `psycopg`, with Alembic migrations. The local
+  Compose database uses a pgvector-enabled PostgreSQL image, and `pgvector` is
+  a Python dependency; an active document-ingestion or retrieval/RAG workflow
+  is not currently wired into the application.
+- **Optional integration:** Odoo employee import is read-only and uses the
+  existing employee validation and import-review workflow. It is configured
+  separately from the main application database.
+
+The Compose file at the repository root starts PostgreSQL only; the backend
+and frontend are run as local development processes. The separate
+`docker-compose.odoo.yml` is an optional Odoo test environment, not required to
+run the application.
+
+## Repository layout
+
+| Path | Purpose |
+| --- | --- |
+| `backend/app/api/` | Authenticated API routers |
+| `backend/app/db/` | SQLAlchemy models and database setup |
+| `backend/app/schemas/` | Request and response schemas |
+| `backend/app/services/` | Imports, validation, TNA, and integration services |
+| `backend/app/agents/tna/` | LangGraph TNA insight workflow |
+| `backend/migrations/` | Alembic migration history |
+| `backend/tests/` | Backend API, service, and integration tests |
+| `frontend/src/app/` | Next.js pages, including framework, imports, plans, execution, and reports |
+| `frontend/src/components/` | Shared frontend components |
+| `frontend/tests/` | Node-based frontend component tests |
+
+## Company isolation, roles, and approvals
+
+Application data and imports are scoped to a company. An authenticated user
+has a company membership and role; API requests derive company scope from that
+membership and apply additional employee/self or manager/direct-report
+boundaries where implemented. The supported roles are **Training Manager**,
+**Director**, **Manager**, and **Employee**. Training Managers have dedicated
+user-management and employee-import tools; Managers generally work within
+their reporting scope; Employees use self-service workflows. Available pages
+and API operations vary by role.
+
+Approval is workflow-specific: framework assessments, assessor
+authorizations, course mappings, and training plans have review or approval
+states. Pending course mappings are not used for recommendations. The UI
+restricts some actions, but role enforcement is not uniform across every
+approval API: some endpoints rely on authenticated company membership and
+record scope without independently requiring a particular manager role.
+Review the API permission for each workflow before exposing it to untrusted
+users; UI visibility alone is not an authorization boundary.
+
+## Local development
+
+The following is a Windows PowerShell example. Use a disposable local
+development database, not a configured client or production database.
+
+1. Copy `.env.example` to `.env`. Set a unique local `POSTGRES_PASSWORD` and a
+   `JWT_SECRET_KEY` of at least 32 characters. Keep `.env` out of source
+   control. Set `POSTGRES_DB=training_management` to match the root Compose
+   service. If setting `DATABASE_URL`, point it at that same local database
+   unless you have separately provisioned another disposable database.
+2. Start the local PostgreSQL service:
+
+   ```powershell
+   docker compose up -d db
+   ```
+
+3. Create and activate a Python environment, then install backend
+   requirements:
+
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\Activate.ps1
+   python -m pip install -r backend/requirements.txt
+   ```
+
+4. Initialize a fresh local database by passing its URL explicitly. The
+   initializer does not fall back to the `.env` database:
+
+   ```powershell
+   python -m backend.scripts.initialize_database --database-url "<SQLAlchemy URL for a disposable local database>"
+   ```
+
+   For an existing database, back it up, inspect pending migrations, and apply
+   them only in a controlled environment with `python -m alembic upgrade head`.
+   The historical chain assumes the legacy `companies` and `employees`
+   baseline tables; the initializer creates those missing tables for a fresh
+   database before applying the chain.
+
+5. Start the backend from the repository root:
+
+   ```powershell
+   uvicorn backend.app.main:app --reload
+   ```
+
+6. In a second terminal, set `BACKEND_URL` and `FRONTEND_ORIGIN` in
+   `frontend/.env.local`, install the locked frontend dependencies, and start
+   Next.js:
+
+   ```powershell
+   cd frontend
+   npm ci
+   npm run dev
+   ```
+
+   The default local origins are the frontend at `http://localhost:3000` and
+   backend at `http://127.0.0.1:8000`. Configure backend `FRONTEND_ORIGINS` to
+   include the trusted frontend origin. Production cookie authentication
+   requires HTTPS and a configured trusted origin.
+
+Optional capabilities have separate configuration. AI routes require
+`OPENAI_API_KEY` and can use `OPENAI_MODEL`. Invitation email requires the
+SMTP and invitation URL settings described below. Odoo import requires its
+host allowlist and encryption key. Do not place real credentials in the
+repository or documentation.
+
+## Tests and checks
+
+Run backend tests from the repository root:
+
+```powershell
+python -m pytest backend/tests -q
+```
+
+`pytest` is not pinned in `backend/requirements.txt`; install it into the
+development environment if it is not already available. Run frontend checks
+from `frontend/`:
+
+```powershell
+npm run lint
+npm run build
+node --test tests/user-management.test.mjs
+```
+
+The Odoo integration tests use mocked responses. A real Odoo connection must
+be verified separately against an authorized instance. Migration validation
+must use a disposable database; never use the configured client database for
+test migrations.
+
 ## Authentication configuration
 
 Copy `.env.example` to `.env` for the backend and replace the database
@@ -43,8 +219,12 @@ not a confirmed gap. The analysis reports missing requirement coverage and an
 incomplete status when positions lack approved requirements or assessments.
 Confirmed gaps cover only configured requirements and are not a complete
 measure of employee performance. AI findings and actions are selected from
-backend-generated aggregate facts; free-form claims and new skill suggestions
-are not generated. Recommendations still require human review.
+backend-generated aggregate facts; the AI does not calculate official gaps or
+set proficiency levels. The TNA agent can select among validated findings and
+actions for summaries. Free-form claims and new official skill requirements
+are not generated. Only human-approved course-to-competency mappings are used
+for official course recommendations; training plans follow their own approval
+state.
 
 ## Client competency framework and training workflows
 
@@ -75,6 +255,14 @@ for review, and a reviewer must explicitly mark each row as already represented
 or add it as a distinct course. No primary course is overwritten. Formula
 values are not mapped; a reviewer must supply corrected literal values before
 promotion.
+
+Client workbook uploads accept `.xlsx`, `.xls`, and `.csv` files up to 20 MiB
+and 10,000 rows. The workbook-specific sheet mappings require `.xlsx`; `.xls`
+and `.csv` are parsed as generic tabular input and do not receive those
+workbook-specific mappings. Select a worksheet when required. Supported
+workbook kinds are Skill Matrix, Managers Only, and All Staff. The staged
+workflow supports correction, review, comparison of the secondary catalogue,
+and explicit promotion; staging alone does not create production records.
 
 Skill Matrix promotion creates a draft framework with separate technical
 L0-L4 and soft-skill Level 1-5 scales. Technical points are 0, 1, 4, 8, and 12.
@@ -129,7 +317,7 @@ To initialize a fresh database, pass its URL explicitly; the initializer never
 falls back to the configured `.env` database:
 
 ```powershell
-python -m backend.scripts.initialize_database --database-url "postgresql+psycopg2://USER:PASSWORD@HOST:PORT/DB"
+python -m backend.scripts.initialize_database --database-url "<explicit disposable development database URL>"
 ```
 
 The script creates only the legacy baseline `companies` and `employees` tables
@@ -138,6 +326,29 @@ recreated or altered by the bootstrap step. The full migration chain was
 validated on a disposable PostgreSQL database from fresh initialization,
 re-run against an existing initialized database with a sentinel record, and
 downgrade/re-upgrade of `c9f8d2a17b40`. No configured database was used.
+
+## Current limitations
+
+- The company framework contains source definitions that are incomplete;
+  notably, some technical competencies lack detailed definitions and missing
+  L4 criteria remain marked incomplete. These require client review.
+- The Core-point promotion threshold and experience-overlap rules remain
+  disabled because their interpretation is unconfirmed.
+- Some workbook rows are intentionally excluded or left for identity
+  reconciliation. Imports must be reviewed; historical planning aggregates
+  are not individual enrolments.
+- Attendance, course assessment, and certificates do not automatically
+  establish competency achievement.
+- Odoo synchronization is manual; scheduled/background synchronization is
+  not implemented.
+- The Reports page presents operational summaries from available APIs; an
+  audited financial export and comprehensive effectiveness analytics are not
+  implemented.
+- Role checks are inconsistent on some approval APIs, as noted above; verify
+  server-side authorization before a client pilot.
+- ESCO has been retired from active application code, but its historical
+  migrations remain and may create legacy tables/columns in a fresh database.
+- No active RAG/document-ingestion pipeline is implemented.
 
 ## Access-token revocation
 

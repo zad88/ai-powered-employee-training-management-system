@@ -37,3 +37,6 @@ backend/backups/
 
 # Local PostgreSQL backup - do not upload
 /training_management_before_esco.dump
+/training_management_before_job_mapping.dump
+/training_management_before_user_management.dump
+/training_management_pre_odoo_migration_20261123_141405.dump.partial
