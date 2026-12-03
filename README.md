@@ -155,10 +155,185 @@ repository or documentation.
 
 ## Tests and checks
 
-Run backend tests from the repository root:
+### Backend: isolated PostgreSQL setup
+
+Use `docker-compose.test.yml` with Compose project `training-isolated-tests`.
+Its only service, `db`, creates `training_isolated_test_db` with database
+`training_management_test`, user `training_test_user`, dedicated volume
+`training_isolated_tests_pgdata`, and network `training_isolated_tests_network`.
+PostgreSQL is published only on `127.0.0.1:55432`. The pinned pgvector image
+must already be available locally; Compose will not pull it.
+
+**Never use the development/client or Odoo databases or their containers and
+volumes for tests.** A test-suffixed name or different port alone does not
+prove that a database server is disposable. Confirm Docker is targeting the
+local Docker Desktop instance and that the Compose file still defines only
+the test service and dedicated resources before proceeding. The examples
+below use one PowerShell session at the repository root.
+
+If the approved test container is already running and its original
+`TEST_POSTGRES_PASSWORD` is still available in this session, do not generate
+a replacement or start another instance. Verify it as described below, then
+configure the URL. Otherwise, start with a fresh session and unused resources.
+The first start initializes a new PostgreSQL data directory and test database
+in the dedicated empty volume; it does not run project migrations.
+
+Before creating a new instance, the following checks refuse existing resources
+and test an exclusive port bind. Stop on any error or collision; do not remove
+or reuse the resources. The port check is a snapshot, so Docker's subsequent
+bind must also succeed.
 
 ```powershell
-python -m pytest backend/tests -q
+& {
+    $ErrorActionPreference = 'Stop'
+    if (Test-Path Env:\TEST_POSTGRES_PASSWORD) {
+        throw "Use a fresh PowerShell session for a new test instance."
+    }
+    if (-not (Test-Path -LiteralPath 'docker-compose.test.yml' -PathType Leaf)) {
+        throw "Run this command from the repository root."
+    }
+
+    function Assert-NoDockerResource([string] $description, [string[]] $dockerArgs) {
+        $found = @(& docker @dockerArgs)
+        if ($LASTEXITCODE -ne 0) { throw "Docker check failed: $description" }
+        if ($found.Count -ne 0) { throw "Resource collision: $description" }
+    }
+    Assert-NoDockerResource 'container' @('ps', '-a', '-q', '--filter', 'name=training_isolated_test_db')
+    Assert-NoDockerResource 'volume' @('volume', 'ls', '-q', '--filter', 'name=training_isolated_tests_pgdata')
+    Assert-NoDockerResource 'network' @('network', 'ls', '-q', '--filter', 'name=training_isolated_tests_network')
+    Assert-NoDockerResource 'project containers' @('ps', '-a', '-q', '--filter', 'label=com.docker.compose.project=training-isolated-tests')
+    Assert-NoDockerResource 'project volumes' @('volume', 'ls', '-q', '--filter', 'label=com.docker.compose.project=training-isolated-tests')
+    Assert-NoDockerResource 'project networks' @('network', 'ls', '-q', '--filter', 'label=com.docker.compose.project=training-isolated-tests')
+
+    $image = 'pgvector/pgvector@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a'
+    & docker image inspect --format '{{.Id}}' $image
+    if ($LASTEXITCODE -ne 0) { throw "The pinned image is not available locally." }
+    $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop |
+        Where-Object { $_.LocalPort -eq 55432 })
+    if ($listeners.Count) { throw "Port 55432 has a listener." }
+    $probe = [System.Net.Sockets.TcpListener]::new(
+        [System.Net.IPAddress]::Parse('127.0.0.1'), 55432
+    )
+    $probe.Server.ExclusiveAddressUse = $true
+    try { $probe.Start() } finally { $probe.Stop() }
+
+    $bytes = New-Object byte[] 32
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        $rng.GetBytes($bytes)
+        $env:TEST_POSTGRES_PASSWORD = [Convert]::ToBase64String($bytes)
+    } finally {
+        [Array]::Clear($bytes, 0, $bytes.Length)
+        $rng.Dispose()
+    }
+    docker compose -p training-isolated-tests -f docker-compose.test.yml up -d --no-build db
+    if ($LASTEXITCODE -ne 0) { throw "Test container startup failed; stop and inspect before proceeding." }
+}
+```
+
+Keep the generated password in this PowerShell session for testing. Do not
+print it, put it in a file, or reuse development or Odoo credentials. Docker
+stores it in the test container configuration, which privileged Docker users
+can inspect. If startup fails, do not run destructive recovery commands.
+
+Before connecting, inspect **only** the following Docker metadata and stop if
+any command fails or any value differs from the expected configuration:
+
+```powershell
+docker image inspect --format '{{.Id}}' pgvector/pgvector@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a
+docker inspect --format '{{.Name}} {{.State.Status}} {{.Image}}' training_isolated_test_db
+docker inspect --format '{{json .Config.Labels}}' training_isolated_test_db
+docker inspect --format '{{json .NetworkSettings.Ports}}' training_isolated_test_db
+docker inspect --format '{{json .Mounts}}' training_isolated_test_db
+docker inspect --format '{{json .NetworkSettings.Networks}}' training_isolated_test_db
+docker network inspect --format '{{range .Containers}}{{.Name}} {{end}}' training_isolated_tests_network
+```
+
+Confirm the container is running, its image ID matches the pinned local image,
+its Compose project label is `training-isolated-tests`, and its only published
+port, mount, and network are the dedicated ones listed above. The dedicated
+network should contain only the test container. Do not inspect or display the
+container environment. This metadata confirms the configured target, not the
+database contents.
+
+### Backend: configure and run tests
+
+In the same PowerShell session, percent-encode the password and construct the
+URL without displaying it:
+
+```powershell
+& {
+    if (-not $env:TEST_POSTGRES_PASSWORD) { throw "The test password is missing." }
+    $encodedPassword = [System.Uri]::EscapeDataString($env:TEST_POSTGRES_PASSWORD)
+    $env:TEST_DATABASE_URL = "postgresql+psycopg2://training_test_user:${encodedPassword}@127.0.0.1:55432/training_management_test"
+}
+```
+
+Do not print the URL or share unredacted environment values or test output.
+The PostgreSQL probe runs only `test_database.py`: it validates the target,
+connects, checks `current_database()`, and disposes its engine. It does not
+create tables or run migrations. Run it separately when a connection check is
+needed:
+
+```powershell
+& .\.venv\Scripts\python.exe -m pytest backend\tests\test_database.py -q
+```
+
+The full backend suite includes that probe as well as the other backend tests;
+many API tests use their own in-memory SQLite fixtures. From the repository
+root, run:
+
+```powershell
+& .\.venv\Scripts\python.exe -m pytest backend\tests -q
+```
+
+`backend/tests/conftest.py` bootstraps the environment before test-module
+imports. It disables automatic dotenv loading, clears the application's
+`POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` fallback settings and
+inherited `PG*` variables, and selects the validated `TEST_DATABASE_URL`.
+Dotenv files are read for development-target comparison, not loaded into the
+process. Without a test URL, application imports use in-memory SQLite and
+the PostgreSQL probe fails before connecting.
+
+The guard accepts local PostgreSQL URLs without query parameters and requires
+a database named `test` or ending in `_test`/`-test`; names may contain only
+letters, digits, underscores, and hyphens and cannot begin with a hyphen. It
+rejects names matching configured development PostgreSQL databases, even across
+different ports. It cannot establish which process owns a port, prevent
+arbitrary tests or plugins from opening connections, or independently identify
+the Odoo database. Verify the container and port before every test run, and use
+only trusted pytest plugins.
+
+### Backend: stop the test service
+
+After testing, stop only this Compose service:
+
+```powershell
+docker compose -p training-isolated-tests -f docker-compose.test.yml stop db
+```
+
+This leaves the dedicated container, network, and volume in place. Keep the
+password in the session if you intend to resume that instance. When finished,
+remove both session variables without printing them:
+
+```powershell
+Remove-Item Env:\TEST_DATABASE_URL -ErrorAction SilentlyContinue
+Remove-Item Env:\TEST_POSTGRES_PASSWORD -ErrorAction SilentlyContinue
+```
+
+Removing the variables does not remove the volume or reset its database
+password. Do not generate a new password and assume it changes an existing
+volume. Remove the isolated resources only after separately verifying their
+identity and approving the deletion of all test-volume data; never remove
+development or Odoo resources.
+
+### Other checks
+
+The database-isolation guard tests do not connect to a database and can be
+selected separately:
+
+```powershell
+& .\.venv\Scripts\python.exe -m pytest backend\tests\test_database_isolation.py -q
 ```
 
 `pytest` is not pinned in `backend/requirements.txt`; install it into the

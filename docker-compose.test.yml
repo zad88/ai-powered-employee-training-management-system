@@ -1,0 +1,25 @@
+services:
+  db:
+    image: pgvector/pgvector@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a
+    pull_policy: never
+    container_name: training_isolated_test_db
+    restart: "no"
+    environment:
+      POSTGRES_DB: training_management_test
+      POSTGRES_USER: training_test_user
+      POSTGRES_PASSWORD: ${TEST_POSTGRES_PASSWORD:?Set a unique test-only password}
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - test_pgdata:/var/lib/postgresql/data
+    networks:
+      - isolated
+
+volumes:
+  test_pgdata:
+    name: training_isolated_tests_pgdata
+
+networks:
+  isolated:
+    name: training_isolated_tests_network
+    driver: bridge
