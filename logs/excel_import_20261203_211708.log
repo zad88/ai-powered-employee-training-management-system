@@ -1,0 +1,12 @@
+2026-12-03 21:17:08,418 | INFO     | ======================================================================
+2026-12-03 21:17:08,418 | INFO     | STARTING EXCEL DATA IMPORT
+2026-12-03 21:17:08,418 | INFO     | ======================================================================
+2026-12-03 21:17:08,419 | INFO     | 
+--- DATABASE CHECK ---
+2026-12-03 21:17:08,447 | INFO     | Connected to database with 41 tables
+2026-12-03 21:17:08,447 | INFO     | All required tables exist
+2026-12-03 21:17:08,447 | INFO     | 
+--- COMPANY SETUP ---
+2026-12-03 21:17:08,451 | ERROR    | Company setup failed: When initializing mapper Mapper[Course(courses)], expression 'CourseSession' failed to locate a name ('CourseSession'). If this is a class name, consider adding this relationship() to the <class 'backend.app.db.course.Course'> class after both dependent classes have been defined.
+2026-12-03 21:17:08,451 | ERROR    | [COMPANY] Row 0: Setup - When initializing mapper Mapper[Course(courses)], expression 'CourseSession' failed to locate a name ('CourseSession'). If this is a class name, consider adding this relationship() to the <class 'backend.app.db.course.Course'> class after both dependent classes have been defined.
+2026-12-03 21:17:08,452 | ERROR    | Import failed: When initializing mapper Mapper[Course(courses)], expression 'CourseSession' failed to locate a name ('CourseSession'). If this is a class name, consider adding this relationship() to the <class 'backend.app.db.course.Course'> class after both dependent classes have been defined.

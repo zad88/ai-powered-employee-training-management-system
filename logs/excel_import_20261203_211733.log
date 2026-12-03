@@ -1,0 +1,15 @@
+2026-12-03 21:17:33,900 | INFO     | Found: training_catalog at C:\Users\ZAD MAHMOUD\Downloads\Training Catalog 2025 - All Staff.xlsx
+2026-12-03 21:17:33,900 | INFO     | Found: skill_matrix at C:\Users\ZAD MAHMOUD\Downloads\Skill Matrix.xlsx
+2026-12-03 21:17:33,900 | INFO     | Found: training_mgmt at C:\Users\ZAD MAHMOUD\Downloads\Training Management 2025 - Managers Only.xlsx
+2026-12-03 21:17:33,901 | INFO     | ======================================================================
+2026-12-03 21:17:33,901 | INFO     | STARTING EXCEL DATA IMPORT
+2026-12-03 21:17:33,901 | INFO     | ======================================================================
+2026-12-03 21:17:33,901 | INFO     | 
+--- DATABASE CHECK ---
+2026-12-03 21:17:33,927 | INFO     | Connected to database with 41 tables
+2026-12-03 21:17:33,928 | INFO     | All required tables exist
+2026-12-03 21:17:33,928 | INFO     | 
+--- COMPANY SETUP ---
+2026-12-03 21:17:33,989 | ERROR    | Company setup failed: 'company_code' is an invalid keyword argument for Company
+2026-12-03 21:17:33,989 | ERROR    | [COMPANY] Row 0: Setup - 'company_code' is an invalid keyword argument for Company
+2026-12-03 21:17:33,990 | ERROR    | Import failed: 'company_code' is an invalid keyword argument for Company

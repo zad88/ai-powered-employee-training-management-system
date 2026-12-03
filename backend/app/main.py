@@ -33,6 +33,7 @@ from backend.app.api.session_feedback import router as session_feedback_router
 from backend.app.api.enrollment_assessments import (
     router as enrollment_assessments_router
 )
+from backend.app.api.excel_import import router as excel_import_router
 
 
 app = FastAPI(
@@ -83,3 +84,4 @@ app.include_router(session_feedback_router, dependencies=business_auth, prefix="
 app.include_router(enrollment_assessments_router, dependencies=business_auth, prefix="/api")
 app.include_router(employee_imports_router, dependencies=business_auth, prefix="/api")
 app.include_router(client_imports_router, dependencies=business_auth, prefix="/api")
+app.include_router(excel_import_router, dependencies=business_auth, prefix="/api")
