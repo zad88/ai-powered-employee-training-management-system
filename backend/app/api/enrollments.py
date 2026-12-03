@@ -16,6 +16,8 @@ from backend.app.db.employee import Employee
 from backend.app.db.course import Course
 from backend.app.db.course_session import CourseSession
 from backend.app.db.enrollment import Enrollment
+from backend.app.db.plan_course import PlanCourse
+from backend.app.db.training_plan import TrainingPlan
 
 from backend.app.schemas.enrollment import (
     EnrollmentCreate,
@@ -69,7 +71,7 @@ def create_enrollment(
     session = db.query(CourseSession).filter(
         CourseSession.session_id == enrollment_data.session_id,
         CourseSession.company_id == company_id
-    ).first()
+    ).with_for_update().first()
 
     if session is None:
         raise HTTPException(
@@ -101,6 +103,33 @@ def create_enrollment(
             detail="Active course not found"
         )
 
+    plan_course = db.query(PlanCourse).join(
+        TrainingPlan,
+        PlanCourse.plan_id == TrainingPlan.plan_id,
+    ).filter(
+        PlanCourse.plan_course_id == enrollment_data.plan_course_id,
+        TrainingPlan.company_id == company_id,
+        TrainingPlan.employee_id == employee.id,
+    ).with_for_update(of=(PlanCourse, TrainingPlan)).first()
+    if plan_course is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Plan course not found for this employee.",
+        )
+    plan = plan_course.training_plan
+    if plan.approval_status != "Approved" or plan.plan_status not in {
+        "Approved", "Active",
+    }:
+        raise HTTPException(
+            status_code=409,
+            detail="The training plan must be approved before enrollment.",
+        )
+    if plan_course.course_id != course.id:
+        raise HTTPException(
+            status_code=409,
+            detail="The session course does not match the selected plan course.",
+        )
+
     if (
         enrollment_data.expected_completion_date
         and enrollment_data.expected_completion_date < session.end_datetime
@@ -123,6 +152,16 @@ def create_enrollment(
             detail="Employee already has an active enrollment for this session"
         )
 
+    existing_plan_course = db.query(Enrollment).filter(
+        Enrollment.plan_course_id == plan_course.plan_course_id,
+        Enrollment.status.notin_(["Withdrawn", "Rejected", "Failed"]),
+    ).first()
+    if existing_plan_course:
+        raise HTTPException(
+            status_code=409,
+            detail="This plan course already has an active or completed enrollment.",
+        )
+
     if session.max_participants is not None:
         occupied = db.query(Enrollment).filter(
             Enrollment.company_id == company_id,
@@ -141,6 +180,7 @@ def create_enrollment(
         employee_id=employee.id,
         course_id=course.id,
         session_id=session.session_id,
+        plan_course_id=plan_course.plan_course_id,
         expected_completion_date=enrollment_data.expected_completion_date,
         status="Pending Approval",
         approval_status="Pending",
@@ -238,6 +278,7 @@ def review_enrollment(
             detail="Enrollment not found"
         )
 
+    ensure_employee_access(context, db, enrollment.employee_id)
     if enrollment.approval_status != "Pending":
         raise HTTPException(
             status_code=400,

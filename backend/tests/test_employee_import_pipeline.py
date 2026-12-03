@@ -21,6 +21,7 @@ from backend.app.db.base import Base
 from backend.app.db.company import Company
 from backend.app.db.employee import Employee
 from backend.app.db.import_batch import ImportBatch
+from backend.app.db.import_issue_correction import ImportIssueCorrection
 from backend.app.db.import_row_issue import ImportRowIssue
 from backend.app.services.employee_import_pipeline import (
     build_employee_import_preview,
@@ -41,6 +42,7 @@ TABLE_NAMES = (
     "user_company_roles",
     "import_batches",
     "import_row_issues",
+    "import_issue_corrections",
     "odoo_connections",
 )
 
@@ -524,7 +526,7 @@ def test_odoo_empty_fetch_preview_returns_empty_batch(import_env, monkeypatch):
     monkeypatch.setattr(
         employee_imports_module,
         "detect_odoo_version",
-        lambda _config: {"server_version": "19.0"},
+        lambda _config: {"server_version": "17.0"},
     )
 
     response = client.post(
@@ -592,7 +594,7 @@ def test_odoo_fetch_preview_uses_pipeline_and_confirmation(import_env, monkeypat
     monkeypatch.setattr(
         employee_imports_module,
         "detect_odoo_version",
-        lambda _config: {"server_version": "19.0"},
+        lambda _config: {"server_version": "17.0"},
     )
 
     headers = _headers(1)
@@ -1049,6 +1051,166 @@ def test_preview_records_row_errors_without_importing_employees(import_env):
     )
     assert issues_response.status_code == 200
     assert issues_response.json()["total_issues"] == 1
+
+
+def test_reprocessing_requires_confirmation_and_preserves_validation(import_env):
+    client, test_session = import_env
+    headers = _headers(1)
+    csv_content = (
+        "employee_id,full_name,email,job_title,department,"
+        "employment_status,hire_date,employment_type,manager_id\n"
+        "0001,Manager,manager@example.test,Manager,Engineering,"
+        "Active,2024-01-15,Full-time,TM\n"
+        "0002,Employee,bad-email,Engineer,Engineering,"
+        "Active,2024-01-15,Full-time,0001\n"
+    ).encode()
+    upload = client.post(
+        "/employee-imports/upload",
+        headers=headers,
+        files={"file": ("employees.csv", csv_content, "text/csv")},
+    )
+    batch_id = upload.json()["batch_id"]
+    assert client.post(
+        f"/employee-imports/{batch_id}/preview", headers=headers, json={}
+    ).status_code == 200
+    initial = client.post(
+        f"/employee-imports/{batch_id}/confirm",
+        headers=headers,
+        json={"confirmed": True},
+    )
+    assert initial.status_code == 200
+    assert initial.json()["summary"]["successful_rows"] == 1
+    issues = client.get(
+        f"/employee-imports/{batch_id}/issues?company_id=1&status=Open",
+        headers=headers,
+    ).json()["issues"]
+    issue = next(item for item in issues if item["field_name"] == "email")
+    saved = client.patch(
+        f"/employee-imports/{batch_id}/issues/{issue['id']}?company_id=1",
+        headers=headers,
+        json={"corrected_value": "employee@example.test"},
+    )
+    assert saved.status_code == 200
+
+    unconfirmed = client.post(
+        f"/employee-imports/{batch_id}/reprocess?company_id=1",
+        headers=headers,
+    )
+    assert unconfirmed.status_code == 400
+    with test_session() as db:
+        assert db.query(Employee).filter_by(company_id=1, employee_id="0002").first() is None
+
+    confirmed = client.post(
+        f"/employee-imports/{batch_id}/reprocess?company_id=1",
+        headers=headers,
+        json={"confirmed": True},
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["summary"]["newly_imported_rows"] == 1
+    with test_session() as db:
+        manager = db.query(Employee).filter_by(company_id=1, employee_id="0001").one()
+        employee = db.query(Employee).filter_by(company_id=1, employee_id="0002").one()
+        assert employee.manager_internal_id == manager.id
+        assert employee.email == "employee@example.test"
+        audit = db.query(ImportIssueCorrection).filter_by(issue_id=issue["id"]).one()
+        assert audit.status == "Applied"
+        assert audit.original_value == "bad-email"
+        assert audit.applied_value == "employee@example.test"
+
+    repeated = client.post(
+        f"/employee-imports/{batch_id}/reprocess?company_id=1",
+        headers=headers,
+        json={"confirmed": True},
+    )
+    assert repeated.status_code == 200
+    assert repeated.json()["newly_imported_rows"] == 0
+
+
+def test_reprocessing_rejects_odoo_legacy_bypass(import_env):
+    client, test_session = import_env
+    with test_session() as db:
+        batch = ImportBatch(
+            company_id=1,
+            created_by_user_id=1,
+            source_type="ODOO",
+            entity_type="employee",
+            file_name="odoo.json",
+            status="Completed with errors",
+            total_rows=1,
+            successful_rows=0,
+            failed_rows=1,
+        )
+        db.add(batch)
+        db.flush()
+        batch_id = batch.id
+        db.add(ImportRowIssue(
+            batch_id=batch_id,
+            row_number=2,
+            field_name="email",
+            issue_type="invalid_email",
+            message="Invalid email.",
+            status="Open",
+        ))
+        db.commit()
+    response = client.post(
+        f"/employee-imports/{batch_id}/reprocess?company_id=1",
+        headers=_headers(1),
+        json={"confirmed": True},
+    )
+    assert response.status_code == 409
+    assert "Odoo batches" in response.json()["detail"]
+
+
+def test_reprocessing_revalidates_manager_before_import(import_env):
+    client, test_session = import_env
+    headers = _headers(1)
+    csv_content = (
+        "employee_id,full_name,email,job_title,department,"
+        "employment_status,hire_date,employment_type,manager_id\n"
+        "0003,Employee,bad-email,Engineer,Engineering,"
+        "Active,2024-01-15,Full-time,TM\n"
+    ).encode()
+    upload = client.post(
+        "/employee-imports/upload",
+        headers=headers,
+        files={"file": ("employees.csv", csv_content, "text/csv")},
+    )
+    batch_id = upload.json()["batch_id"]
+    assert client.post(
+        f"/employee-imports/{batch_id}/preview", headers=headers, json={}
+    ).status_code == 200
+    assert client.post(
+        f"/employee-imports/{batch_id}/confirm",
+        headers=headers,
+        json={"confirmed": True},
+    ).status_code == 200
+    issues = client.get(
+        f"/employee-imports/{batch_id}/issues?company_id=1&status=Open",
+        headers=headers,
+    ).json()["issues"]
+    issue = next(item for item in issues if item["field_name"] == "email")
+    assert client.patch(
+        f"/employee-imports/{batch_id}/issues/{issue['id']}?company_id=1",
+        headers=headers,
+        json={"corrected_value": "employee3@example.test"},
+    ).status_code == 200
+    with test_session() as db:
+        db.query(Employee).filter_by(company_id=1, employee_id="TM").one().is_active = False
+        db.commit()
+
+    response = client.post(
+        f"/employee-imports/{batch_id}/reprocess?company_id=1",
+        headers=headers,
+        json={"confirmed": True},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["summary"]["newly_imported_rows"] == 0
+    with test_session() as db:
+        assert db.query(Employee).filter_by(company_id=1, employee_id="0003").first() is None
+        assert db.query(ImportRowIssue).filter_by(
+            batch_id=batch_id, field_name="manager_id", status="Open"
+        ).count() == 1
+        assert db.query(ImportIssueCorrection).filter_by(issue_id=issue["id"]).one().status == "Approved"
 
 
 def test_import_authorization_and_company_isolation(import_env):

@@ -2135,6 +2135,10 @@ class ImportIssueCorrectionRequest(BaseModel):
     resolution_note: str | None = None
 
 
+class ImportReprocessRequest(BaseModel):
+    confirmed: bool = False
+
+
 @router.get("/{batch_id}/issues")
 def list_import_issues(
     batch_id: int,
@@ -2285,13 +2289,21 @@ def correct_import_issue(
 @router.post("/{batch_id}/reprocess")
 def reprocess_employee_import(
     batch_id: int,
+    request: ImportReprocessRequest | None = None,
     company_id: int = Query(..., gt=0),
+    context: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ):
+    _require_training_manager(context)
+    if company_id != context.company_id:
+        raise HTTPException(
+            status_code=403,
+            detail="The selected company is not an active membership.",
+        )
     batch = db.query(ImportBatch).filter(
         ImportBatch.id == batch_id,
         ImportBatch.company_id == company_id,
-    ).first()
+    ).with_for_update().first()
 
     if batch is None:
         raise HTTPException(status_code=404, detail="Import batch not found.")
@@ -2316,6 +2328,25 @@ def reprocess_employee_import(
                 "newly_imported_rows": 0,
                 "remaining_failed_rows": 0,
             }
+
+        if request is None or not request.confirmed:
+            raise HTTPException(
+                status_code=400,
+                detail="Explicit confirmation is required before reprocessing.",
+            )
+        if batch.source_type == "ODOO":
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Odoo batches cannot be reprocessed by this legacy flow; "
+                    "fetch a new preview and review source changes before confirmation."
+                ),
+            )
+        if batch.status != "Completed with errors":
+            raise HTTPException(
+                status_code=409,
+                detail="Only a completed batch with errors can be reprocessed.",
+            )
 
         unsupported_issues = [
             issue for issue in open_issues
@@ -2363,54 +2394,34 @@ def reprocess_employee_import(
             sheet_name=metadata.get("worksheet"),
         )
 
-        suggestions = metadata.get("column_mapping", {})
-        combined_fields = metadata.get("combined_fields", [])
-        approved_defaults = metadata.get("approved_defaults", {})
-
-        email_columns = [
-            column
-            for column, suggestion in suggestions.items()
-            if suggestion.get("field") == "email"
-        ]
-
-        if len(email_columns) != 1:
-            raise HTTPException(
-                status_code=409,
-                detail="Could not identify exactly one mapped email column.",
-            )
-
-        email_column = email_columns[0]
         source_rows = file_data["rows"]
-
-        # Apply the latest saved correction to each affected source row.
-        corrections_by_row = {}
-
+        row_overrides = _row_overrides(metadata)
         for issue in open_issues:
-            if issue.corrected_value is not None:
-                corrections_by_row[issue.row_number] = (
-                    issue.corrected_value
+            if issue.corrected_value is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Save a correction for each open issue before reprocessing.",
                 )
-
-        for row_number, corrected_email in corrections_by_row.items():
-            row_index = row_number - 2
-
+            row_index = issue.row_number - 2
             if row_index < 0 or row_index >= len(source_rows):
                 raise HTTPException(
                     status_code=409,
-                    detail=f"Source row {row_number} does not exist.",
+                    detail=f"Source row {issue.row_number} does not exist.",
                 )
+            row_overrides.setdefault(issue.row_number, {})["email"] = (
+                issue.corrected_value
+            )
 
-            source_rows[row_index][email_column] = corrected_email
-
-        # Validate the source, but only process rows with open issues.
-        validation_result = validate_employee_rows(
-            rows=source_rows,
-            suggestions=suggestions,
-            combined_fields=combined_fields,
-            approved_defaults=approved_defaults,
+        validation_result = build_employee_import_preview(
+            db,
+            company_id,
+            file_data["columns"],
+            source_rows,
+            metadata.get("column_mapping_fields"),
+            row_overrides=row_overrides,
         )
 
-        if validation_result["missing_mappings"]:
+        if not validation_result["summary"]["ready_for_confirmation"]:
             raise HTTPException(
                 status_code=409,
                 detail={
@@ -2502,11 +2513,7 @@ def reprocess_employee_import(
                 ).append(conflict)
                 continue
 
-            employee_data = {
-                key: value
-                for key, value in data.items()
-                if key in EMPLOYEE_FIELDS
-            }
+            employee_data = employee_model_values(data)
 
             employees_to_insert.append(
                 Employee(
@@ -2522,7 +2529,24 @@ def reprocess_employee_import(
         if employees_to_insert:
             db.add_all(employees_to_insert)
             db.flush()
-            link_manager_references(db, company_id)
+            company_employees = db.query(Employee).filter(
+                Employee.company_id == company_id,
+                Employee.is_active.is_(True),
+            ).all()
+            employees_by_code = {
+                employee.employee_id.strip().casefold(): employee
+                for employee in company_employees
+            }
+            for employee in employees_to_insert:
+                manager_code = (employee.manager_id or "").strip().casefold()
+                if manager_code:
+                    manager = employees_by_code.get(manager_code)
+                    if manager is None or manager.id == employee.id:
+                        raise HTTPException(
+                            status_code=409,
+                            detail="The referenced manager must be imported first.",
+                        )
+                    employee.manager_internal_id = manager.id
 
         # Create newly discovered issues without duplicating existing ones.
         all_batch_issues = db.query(ImportRowIssue).filter(
@@ -2605,6 +2629,12 @@ def reprocess_employee_import(
                 ).all()
 
                 for audit in audit_entries:
+                    issue = next(
+                        item for item in all_batch_issues
+                        if item.id == audit.issue_id
+                    )
+                    if audit.proposed_value != issue.corrected_value:
+                        continue
                     audit.applied_value = audit.proposed_value
                     audit.status = "Applied"
                     audit.reviewed_at = audit.reviewed_at or datetime.utcnow()

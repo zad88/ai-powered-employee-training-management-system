@@ -74,6 +74,11 @@ class JobSkill(Base):
         nullable=True,
     )
 
+    source_profile_requirement_id: Mapped[int | None] = mapped_column(
+        ForeignKey("competency_profile_requirements.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+
     importance: Mapped[str] = mapped_column(
         String(30),
         nullable=False,
@@ -100,3 +105,4 @@ class JobSkill(Base):
         "Skill",
         back_populates="job_requirements"
     )
+

@@ -258,6 +258,7 @@ def get_framework_version(
                 ],
                 "requirements": [
                     {
+                        "id": requirement.id,
                         "competency_id": requirement.competency_id,
                         "minimum_level_id": requirement.minimum_level_id,
                         "minimum_level_code": db.query(
@@ -480,10 +481,19 @@ def create_career_track_requirement(
     ).first()
     if level is None:
         raise HTTPException(422, "Requirement level must belong to this competency's scale.")
+    definition = db.query(CompetencyLevelDefinition).filter(
+        CompetencyLevelDefinition.competency_id == competency.id,
+        CompetencyLevelDefinition.level_id == level.id,
+    ).first()
+    complete = (
+        definition.definition_complete
+        if definition is not None
+        else level.definition_complete
+    )
     requirement = CareerTrackRequirement(
         company_id=context.company_id,
         track_id=track_id,
-        is_enabled=data.is_enabled and level.definition_complete,
+        is_enabled=data.is_enabled and complete,
         **data.model_dump(exclude={"is_enabled"}),
     )
     db.add(requirement)

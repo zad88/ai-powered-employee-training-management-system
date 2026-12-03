@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class EnrollmentCreate(BaseModel):
     employee_id: int = Field(gt=0)
     session_id: int = Field(gt=0)
+    plan_course_id: int = Field(gt=0)
     expected_completion_date: datetime | None = None
 
 
@@ -39,6 +40,7 @@ class EnrollmentResponse(BaseModel):
     employee_id: int
     course_id: int
     session_id: int
+    plan_course_id: int | None = None
 
     status: str
     approval_status: str

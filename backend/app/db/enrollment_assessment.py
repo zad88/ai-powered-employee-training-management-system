@@ -58,3 +58,4 @@ class EnrollmentAssessment(Base):
         "Enrollment",
         back_populates="assessments"
     )
+

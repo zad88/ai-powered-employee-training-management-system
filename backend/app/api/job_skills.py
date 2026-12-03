@@ -16,6 +16,8 @@ from backend.app.db.company import Company
 from backend.app.db.competency_framework import (
     CompetencyFrameworkVersion,
     CompetencyLevel,
+    CompetencyProfile,
+    CompetencyProfileRequirement,
     CompetencyScale,
     FrameworkCompetency,
 )
@@ -23,6 +25,7 @@ from backend.app.schemas.job_skill import (
     JobSkillCreate,
     JobSkillUpdate,
     JobSkillApproval,
+    JobSkillFromProfile,
     JobSkillResponse
 )
 
@@ -86,12 +89,11 @@ def _validate_framework_requirement(
         )
 
 
-# 1. CREATE JOB REQUIREMENT
-@router.post("/", response_model=JobSkillResponse, status_code=201)
-def create_job_skill(
+def _create_job_skill(
     requirement_data: JobSkillCreate,
     company_id: int,
-    db: Session = Depends(get_db)
+    db: Session,
+    source_profile_requirement_id: int | None = None,
 ):
     if requirement_data.skill_id is not None:
         skill = db.query(Skill).filter(
@@ -141,7 +143,8 @@ def create_job_skill(
     new_requirement = JobSkill(
         **requirement_data.model_dump(),
         company_id=company_id,
-        approval_status="Pending"
+        approval_status="Pending",
+        source_profile_requirement_id=source_profile_requirement_id,
     )
 
     db.add(new_requirement)
@@ -149,6 +152,55 @@ def create_job_skill(
     db.refresh(new_requirement)
 
     return new_requirement
+
+
+# 1. CREATE JOB REQUIREMENT
+@router.post("/", response_model=JobSkillResponse, status_code=201)
+def create_job_skill(
+    requirement_data: JobSkillCreate,
+    company_id: int,
+    db: Session = Depends(get_db),
+):
+    return _create_job_skill(requirement_data, company_id, db)
+
+
+@router.post("/from-profile", response_model=JobSkillResponse, status_code=201)
+def create_job_skill_from_profile(
+    data: JobSkillFromProfile,
+    company_id: int,
+    db: Session = Depends(get_db),
+):
+    job_title = data.job_title.strip()
+    importance = data.importance.strip()
+    if len(job_title) < 2 or not importance:
+        raise HTTPException(422, "A job title and importance are required.")
+    source = db.query(CompetencyProfileRequirement).join(
+        CompetencyProfile,
+        CompetencyProfile.id == CompetencyProfileRequirement.profile_id,
+    ).join(
+        FrameworkCompetency,
+        FrameworkCompetency.id == CompetencyProfileRequirement.competency_id,
+    ).filter(
+        CompetencyProfileRequirement.id == data.profile_requirement_id,
+        CompetencyProfileRequirement.company_id == company_id,
+        CompetencyProfile.company_id == company_id,
+        FrameworkCompetency.company_id == company_id,
+        CompetencyProfile.framework_version_id == FrameworkCompetency.framework_version_id,
+        CompetencyProfileRequirement.is_enabled.is_(True),
+    ).first()
+    if source is None:
+        raise HTTPException(404, "Enabled profile requirement not found in this company.")
+    return _create_job_skill(
+        JobSkillCreate(
+            job_title=job_title,
+            competency_id=source.competency_id,
+            required_level_id=source.minimum_level_id,
+            importance=importance,
+        ),
+        company_id,
+        db,
+        source_profile_requirement_id=source.id,
+    )
 
 
 # 2. GET ALL JOB REQUIREMENTS

@@ -166,3 +166,4 @@ class TrainingPlan(Base):
         "PlanCourse",
         back_populates="training_plan"
     )
+

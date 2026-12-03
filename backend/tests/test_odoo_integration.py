@@ -1,42 +1,21 @@
-import json
-from datetime import date
+import xmlrpc.client
 
 import pytest
-import requests
 from cryptography.fernet import Fernet
 
 import backend.app.services.odoo_client as odoo_module
-from backend.app.services.employee_import_pipeline import (
-    build_employee_import_preview,
-)
 from backend.app.services.odoo_client import (
     OdooAuthenticationError,
     OdooClient,
     OdooConfig,
     OdooConfigurationError,
-    OdooJson2Adapter,
     OdooLegacyRpcAdapter,
+    OdooPermissionError,
     OdooUnavailableError,
     decrypt_odoo_api_key,
     encrypt_odoo_api_key,
     normalize_odoo_employees,
 )
-
-
-class FakeResponse:
-    def __init__(self, status_code=200, payload=None, text=""):
-        self.status_code = status_code
-        self._payload = payload
-        self.text = text
-
-    def json(self):
-        if self._payload is None:
-            raise ValueError("No JSON")
-        return self._payload
-
-    def raise_for_status(self):
-        if self.status_code >= 400:
-            raise requests.HTTPError(response=self)
 
 
 class MockOdooAdapter:
@@ -99,7 +78,7 @@ class MockOdooAdapter:
         return self.records[offset:offset + limit]
 
 
-def test_employee_fetch_paginates_beyond_former_default_limit():
+def test_employee_fetch_paginates_beyond_former_default_limit(monkeypatch):
     class LargeAdapter:
         name = "Large mock"
         total = 10_001
@@ -128,6 +107,11 @@ def test_employee_fetch_paginates_beyond_former_default_limit():
             ]
 
     adapter = LargeAdapter()
+    monkeypatch.setattr(
+        odoo_module,
+        "detect_odoo_version",
+        lambda config: {"major": 17},
+    )
     result = OdooClient(
         OdooConfig(
             "http://localhost:8069",
@@ -238,62 +222,6 @@ def test_api_key_encryption_requires_persistent_key_and_round_trips(monkeypatch)
     assert decrypt_odoo_api_key(ciphertext) == "test-secret"
 
 
-def test_json2_request_construction(monkeypatch):
-    config = OdooConfig(
-        "https://odoo.example.test",
-        "odoo",
-        "integration",
-        "secret-key",
-        30,
-    )
-    captured = {}
-
-    def fake_post(url, **kwargs):
-        captured["url"] = url
-        captured.update(kwargs)
-        return FakeResponse(
-            payload=[
-                {"id": 101, "name": "Ahmed Hassan"},
-            ],
-        )
-
-    monkeypatch.setattr(odoo_module.requests, "post", fake_post)
-    records = OdooJson2Adapter(config).search_read(
-        "hr.employee",
-        [["active", "=", True]],
-        ["id", "name"],
-        offset=10,
-        limit=25,
-    )
-    assert captured["url"].endswith("/json/2/hr.employee/search_read")
-    assert captured["headers"]["Authorization"] == "bearer secret-key"
-    assert captured["headers"]["X-Odoo-Database"] == "odoo"
-    assert captured["allow_redirects"] is False
-    assert captured["json"]["offset"] == 10
-    assert captured["json"]["limit"] == 25
-    assert records[0]["name"] == "Ahmed Hassan"
-
-
-def test_json2_authentication_failure(monkeypatch):
-    config = OdooConfig(
-        "https://odoo.example.test",
-        "odoo",
-        "integration",
-        "bad-key",
-        30,
-    )
-    monkeypatch.setattr(
-        odoo_module.requests,
-        "post",
-        lambda *args, **kwargs: FakeResponse(
-            status_code=401,
-            payload={"message": "Invalid apikey"},
-        ),
-    )
-    with pytest.raises(OdooAuthenticationError):
-        OdooJson2Adapter(config).search_count("hr.employee", [])
-
-
 def test_legacy_rpc_authentication_and_request_shape(monkeypatch):
     config = OdooConfig(
         "http://localhost:8069",
@@ -360,7 +288,104 @@ def test_legacy_rpc_transports_use_configured_timeouts():
     assert https_connection.timeout == 9
 
 
-def test_version_detection_and_unsupported_version(monkeypatch):
+def test_xmlrpc_uses_common_and_object_endpoints(monkeypatch):
+    config = OdooConfig(
+        "https://odoo.example.test", "odoo", "integration", "key", 30,
+    )
+    endpoints = []
+
+    def fake_server_proxy(url, **kwargs):
+        endpoints.append(url)
+        assert isinstance(kwargs["transport"], odoo_module._TimeoutSafeTransport)
+        return object()
+
+    monkeypatch.setattr(odoo_module.xmlrpc.client, "ServerProxy", fake_server_proxy)
+    adapter = OdooLegacyRpcAdapter(config)
+    adapter._server("common")
+    adapter._server("object")
+    assert endpoints == [
+        "https://odoo.example.test/xmlrpc/2/common",
+        "https://odoo.example.test/xmlrpc/2/object",
+    ]
+
+
+def test_xmlrpc_fields_and_count_request_shapes(monkeypatch):
+    config = OdooConfig(
+        "https://odoo.example.test", "odoo", "integration", "key", 30,
+    )
+    calls = []
+
+    class Common:
+        def authenticate(self, database, username, api_key, context):
+            return 7
+
+    class Object:
+        def execute_kw(self, database, uid, api_key, model, method, args, kwargs):
+            calls.append((database, uid, api_key, model, method, args, kwargs))
+            if method == "fields_get":
+                return {"name": {"type": "char"}}
+            return 3
+
+    adapter = OdooLegacyRpcAdapter(config)
+    monkeypatch.setattr(
+        adapter, "_server", lambda endpoint: Common() if endpoint == "common" else Object(),
+    )
+    assert adapter.fields_get("hr.employee") == {"name": {"type": "char"}}
+    domain = [["active", "=", True]]
+    assert adapter.search_count("hr.employee", domain) == 3
+    assert calls == [
+        ("odoo", 7, "key", "hr.employee", "fields_get", [],
+         {"attributes": ["string", "help", "type", "relation"]}),
+        ("odoo", 7, "key", "hr.employee", "search_count", [domain], {}),
+    ]
+
+
+def test_xmlrpc_failed_authentication(monkeypatch):
+    config = OdooConfig(
+        "https://odoo.example.test", "odoo", "integration", "key", 30,
+    )
+
+    class Common:
+        def authenticate(self, *args):
+            return False
+
+    adapter = OdooLegacyRpcAdapter(config)
+    monkeypatch.setattr(adapter, "_server", lambda endpoint: Common())
+    with pytest.raises(OdooAuthenticationError):
+        adapter.search_count("hr.employee", [])
+
+
+@pytest.mark.parametrize("operation", ["fields_get", "search_count", "search_read"])
+@pytest.mark.parametrize(
+    ("failure", "error_type"),
+    [
+        (TimeoutError("private details"), OdooUnavailableError),
+        (xmlrpc.client.Fault(1, "private details"), OdooPermissionError),
+    ],
+)
+def test_xmlrpc_model_failures_are_safe(monkeypatch, operation, failure, error_type):
+    config = OdooConfig(
+        "https://odoo.example.test", "odoo", "integration", "key", 30,
+    )
+
+    class Object:
+        def execute_kw(self, *args):
+            raise failure
+
+    adapter = OdooLegacyRpcAdapter(config)
+    monkeypatch.setattr(adapter, "_authenticate", lambda: 7)
+    monkeypatch.setattr(adapter, "_server", lambda endpoint: Object())
+    with pytest.raises(error_type) as exc_info:
+        if operation == "fields_get":
+            adapter.fields_get("hr.employee")
+        elif operation == "search_count":
+            adapter.search_count("hr.employee", [])
+        else:
+            adapter.search_read("hr.employee", [], ["id"])
+    assert "private details" not in str(exc_info.value)
+
+
+def test_version_detection_and_odoo_17_selection(monkeypatch):
     config = OdooConfig(
         "https://odoo.example.test",
         "odoo",
@@ -368,32 +393,87 @@ def test_version_detection_and_unsupported_version(monkeypatch):
         "key",
         30,
     )
-    monkeypatch.setattr(
-        odoo_module.requests,
-        "post",
-        lambda *args, **kwargs: FakeResponse(
-            payload={
-                "result": {
-                    "server_version": "19.0",
-                    "server_serie": "19.0",
-                    "server_version_info": [19, 0, 0, "final", 0],
-                }
-            }
-        ),
-    )
-    assert odoo_module.detect_odoo_version(config)["major"] == 19
 
+    class Common:
+        def version(self):
+            return {
+                "server_version": "17.0",
+                "server_serie": "17.0",
+                "server_version_info": [17, 0, 0, "final", 0],
+            }
+
+    monkeypatch.setattr(OdooLegacyRpcAdapter, "_server", lambda self, endpoint: Common())
     monkeypatch.setattr(
-        odoo_module,
-        "detect_odoo_version",
-        lambda unused: {
-            "server_version": "16.0",
-            "server_serie": "16.0",
-            "major": 16,
-        },
+        OdooLegacyRpcAdapter, "test_connection",
+        lambda self: {"employee_model_access": "available"},
     )
-    with pytest.raises(OdooUnavailableError, match="outside"):
+    assert odoo_module.detect_odoo_version(config)["major"] == 17
+    result = OdooClient(config).test_connection()
+    assert result["server_version"] == "17.0"
+    assert result["selected_adapter"] == "XML-RPC"
+
+
+@pytest.mark.parametrize("major", [16, 18, 19, 20])
+def test_unsupported_version_is_rejected_before_authentication(monkeypatch, major):
+    config = OdooConfig(
+        "https://odoo.example.test", "odoo", "integration", "key", 30,
+    )
+    monkeypatch.setattr(
+        odoo_module, "detect_odoo_version",
+        lambda unused: {"server_version": f"{major}.0", "major": major},
+    )
+    with pytest.raises(OdooUnavailableError, match="only Odoo 17"):
         OdooClient(config, adapter=None).select_adapter()
+
+
+@pytest.mark.parametrize("injected", [True, False])
+def test_cached_or_injected_adapter_requires_supported_version(monkeypatch, injected):
+    config = OdooConfig(
+        "https://odoo.example.test", "odoo", "integration", "key", 30,
+    )
+    version = {"major": 17}
+    monkeypatch.setattr(odoo_module, "detect_odoo_version", lambda config: version)
+    monkeypatch.setattr(OdooLegacyRpcAdapter, "test_connection", lambda self: {})
+    adapter = MockOdooAdapter() if injected else None
+    client = OdooClient(config, adapter=adapter)
+
+    selected = client.select_adapter()
+    assert selected is client.adapter
+    if injected:
+        assert selected is adapter
+
+    version["major"] = 19
+    with pytest.raises(OdooUnavailableError, match="only Odoo 17"):
+        client.select_adapter()
+
+
+def test_version_discovery_failure_does_not_expose_server_details(monkeypatch):
+    config = OdooConfig(
+        "https://odoo.example.test", "odoo", "integration", "key", 30,
+    )
+
+    class Common:
+        def version(self):
+            raise xmlrpc.client.Fault(1, "private details")
+
+    monkeypatch.setattr(OdooLegacyRpcAdapter, "_server", lambda self, endpoint: Common())
+    with pytest.raises(OdooUnavailableError) as exc_info:
+        odoo_module.detect_odoo_version(config)
+    assert "private details" not in str(exc_info.value)
+
+
+def test_version_discovery_rejects_malformed_response(monkeypatch):
+    config = OdooConfig(
+        "https://odoo.example.test", "odoo", "integration", "key", 30,
+    )
+
+    class Common:
+        def version(self):
+            return ["invalid"]
+
+    monkeypatch.setattr(OdooLegacyRpcAdapter, "_server", lambda self, endpoint: Common())
+    with pytest.raises(OdooUnavailableError, match="invalid response"):
+        odoo_module.detect_odoo_version(config)
 
 
 def test_normalization_maps_relationships_and_preserves_source_reference():

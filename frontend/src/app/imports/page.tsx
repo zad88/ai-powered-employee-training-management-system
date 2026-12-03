@@ -730,7 +730,7 @@ export default function Home() {
     try {
       const response = await api<ReprocessResponse>(
         `/api/employee-imports/${batchId}/reprocess`,
-        { method: "POST" }
+        { method: "POST", body: JSON.stringify({ confirmed: true }) }
       );
 
       setResult(response);

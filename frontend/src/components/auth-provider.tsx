@@ -71,7 +71,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const response = await fetch("/api/auth/me", {
         cache: "no-store",
-        credentials: "same-origin",
+        credentials: "include",
       });
       if (response.status === 401 || response.status === 403) {
         setUser(null);
@@ -119,7 +119,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const response = await fetch("/api/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      credentials: "same-origin",
+      credentials: "include",
       body: JSON.stringify({ email, password }),
     });
     const body = await response.json().catch(() => null);
@@ -138,7 +138,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const response = await fetch("/api/auth/logout", {
       method: "POST",
       headers: csrf ? { "X-CSRF-Token": decodeURIComponent(csrf) } : {},
-      credentials: "same-origin",
+      credentials: "include",
     });
     if (!response.ok) {
       throw new Error(`Logout failed (${response.status}).`);

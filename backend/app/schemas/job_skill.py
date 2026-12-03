@@ -39,6 +39,12 @@ class JobSkillApproval(BaseModel):
     approval_status: str = Field(pattern="^(Approved|Rejected)$")
 
 
+class JobSkillFromProfile(BaseModel):
+    profile_requirement_id: int = Field(gt=0)
+    job_title: str = Field(min_length=2, max_length=150)
+    importance: str = Field(min_length=1, max_length=30)
+
+
 class JobSkillResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -49,6 +55,7 @@ class JobSkillResponse(BaseModel):
     required_proficiency: int | None = None
     competency_id: int | None = None
     required_level_id: int | None = None
+    source_profile_requirement_id: int | None = None
     importance: str
     approval_status: str
     approved_by: int | None = None

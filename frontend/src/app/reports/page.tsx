@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { authenticatedFetch } from "../../lib/api";
 
 type Employee = { id: number; full_name: string; department: string; job_title: string };
 type Course = { id: number; course_title: string; course_duration_hours: number };
+type FrameworkVersion = { id: number; framework_name: string; version_label: string; status: string };
 type Enrollment = {
   enrollment_id: number;
   employee_id: number;
@@ -61,35 +62,51 @@ export default function ReportsPage() {
   const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
   const [plans, setPlans] = useState<Plan[]>([]);
   const [tna, setTna] = useState<TNA | null>(null);
+  const [frameworks, setFrameworks] = useState<FrameworkVersion[]>([]);
+  const [frameworkVersionId, setFrameworkVersionId] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const latestRequest = useRef(0);
 
   const loadReports = useCallback(async () => {
+    const requestId = ++latestRequest.current;
     setLoading(true);
     setError("");
     try {
-      const [employeeData, courseData, enrollmentData, planData, tnaData] = await Promise.all([
+      const [employeeData, courseData, enrollmentData, planData, tnaData, frameworkData] = await Promise.all([
         getJson<Employee[]>("/api/employees"),
         getJson<Course[]>("/api/courses/"),
         getJson<Enrollment[]>("/api/enrollments/"),
         getJson<Plan[]>("/api/training-plans/"),
-        getJson<TNA>("/api/tna"),
+        getJson<TNA>(frameworkVersionId
+          ? `/api/tna?framework_version_id=${encodeURIComponent(frameworkVersionId)}`
+          : "/api/tna"),
+        getJson<FrameworkVersion[]>("/api/competency-frameworks/"),
       ]);
+      if (requestId !== latestRequest.current) return;
       setEmployees(Array.isArray(employeeData) ? employeeData : []);
       setCourses(Array.isArray(courseData) ? courseData : []);
       setEnrollments(Array.isArray(enrollmentData) ? enrollmentData : []);
       setPlans(Array.isArray(planData) ? planData : []);
       setTna(tnaData);
+      setFrameworks(Array.isArray(frameworkData)
+        ? frameworkData.filter((framework) => framework.status === "Published")
+        : []);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Unable to load reports.");
+      if (requestId === latestRequest.current) {
+        setError(reason instanceof Error ? reason.message : "Unable to load reports.");
+      }
     } finally {
-      setLoading(false);
+      if (requestId === latestRequest.current) setLoading(false);
     }
-  }, []);
+  }, [frameworkVersionId]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void loadReports(), 0);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      latestRequest.current += 1;
+    };
   }, [loadReports]);
 
   const employeeNames = useMemo(
@@ -143,6 +160,20 @@ export default function ReportsPage() {
         </div>
         <button onClick={() => void loadReports()} disabled={loading}>{loading ? "Refreshing..." : "Refresh"}</button>
       </header>
+      <label className="tna-framework-select">
+        TNA basis
+        <select value={frameworkVersionId} onChange={(event) => {
+          setTna(null);
+          setFrameworkVersionId(event.target.value);
+        }}>
+          <option value="">Legacy requirements and assessments</option>
+          {frameworks.map((framework) => (
+            <option key={framework.id} value={framework.id}>
+              {framework.framework_name} · {framework.version_label}
+            </option>
+          ))}
+        </select>
+      </label>
       {error && <div className="framework-alert error" role="alert">{error}</div>}
       {loading && <p className="framework-message">Loading report data...</p>}
       {!loading && !error && <>

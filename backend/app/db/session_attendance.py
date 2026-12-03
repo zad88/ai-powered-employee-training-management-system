@@ -89,3 +89,4 @@ class SessionAttendance(Base):
         "Employee",
         foreign_keys=[recorded_by]
     )
+

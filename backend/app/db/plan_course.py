@@ -70,3 +70,6 @@ class PlanCourse(Base):
         "Course",
         back_populates="plan_courses"
     )
+
+    enrollments = relationship("Enrollment", back_populates="plan_course")
+

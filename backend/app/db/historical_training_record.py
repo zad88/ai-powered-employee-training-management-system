@@ -1,4 +1,4 @@
-﻿from datetime import date
+from datetime import date
 from decimal import Decimal
 
 from sqlalchemy import Date, ForeignKey, Numeric, String, Text
@@ -89,3 +89,4 @@ class HistoricalTrainingRecord(Base):
     )
 
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+

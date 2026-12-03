@@ -49,7 +49,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export default function TrainingPlansPage() {
   const { activeMembership } = useAuth();
   const membershipEmployeeId = activeMembership?.employee_id;
-  const canApprove = activeMembership?.role === "Training Manager" || activeMembership?.role === "Director";
+  const canApprove = activeMembership?.role === "Training Manager" || activeMembership?.role === "Director" || activeMembership?.role === "Manager";
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
   const [plans, setPlans] = useState<Plan[]>([]);
@@ -88,7 +88,7 @@ export default function TrainingPlansPage() {
           ? current
           : planData[0]?.plan_id ?? null,
       );
-      if (membershipEmployeeId) {
+      if (membershipEmployeeId && employeeData.some((employee) => employee.id === membershipEmployeeId)) {
         setEmployeeId((current) => current || String(membershipEmployeeId));
       }
     } catch (reason) {

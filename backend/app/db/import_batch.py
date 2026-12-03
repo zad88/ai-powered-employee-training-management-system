@@ -1,4 +1,4 @@
-﻿from datetime import datetime
+from datetime import datetime
 
 from sqlalchemy import DateTime, ForeignKey, Integer, JSON, String
 from sqlalchemy.orm import Mapped, mapped_column
@@ -42,3 +42,4 @@ class ImportBatch(Base):
     completed_at: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=True
     )
+

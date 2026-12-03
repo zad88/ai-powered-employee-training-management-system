@@ -15,3 +15,4 @@ class RevokedAccessToken(Base):
         nullable=False,
         index=True,
     )
+

@@ -13,7 +13,7 @@ POSTGRES_DB = os.getenv("POSTGRES_DB")
 
 DATABASE_URL = os.getenv("DATABASE_URL") or (
     f"postgresql+psycopg2://{POSTGRES_USER}:"
-    f"{POSTGRES_PASSWORD}@localhost:5432/{POSTGRES_DB}"
+    f"{POSTGRES_PASSWORD}@127.0.0.1:5432/{POSTGRES_DB}"
 )
 
 engine = create_engine(DATABASE_URL)

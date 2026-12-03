@@ -1,4 +1,4 @@
-﻿from datetime import date
+from datetime import date
 
 from sqlalchemy import (
     CheckConstraint,
@@ -192,3 +192,4 @@ class SkillAssessment(Base):
         "Skill",
         back_populates="assessments"
     )
+

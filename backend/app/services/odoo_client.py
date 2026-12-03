@@ -1,4 +1,3 @@
-import json
 import http.client
 import os
 import xmlrpc.client
@@ -6,11 +5,10 @@ from dataclasses import dataclass
 from typing import Any, Iterable
 from urllib.parse import urlparse
 
-import requests
 from cryptography.fernet import Fernet, InvalidToken
 
 
-SUPPORTED_MAJOR_VERSIONS = {17, 18, 19, 20}
+SUPPORTED_MAJOR_VERSION = 17
 
 
 class OdooError(Exception):
@@ -225,25 +223,11 @@ class OdooConfig:
         }
 
 
-def _safe_http_error(response: requests.Response) -> str:
-    return f"Odoo returned HTTP {response.status_code}."
-
-
 def detect_odoo_version(config: OdooConfig) -> dict[str, Any]:
     try:
-        response = requests.post(
-            f"{config.base_url}/web/webclient/version_info",
-            json={},
-            timeout=config.timeout,
-            allow_redirects=False,
-        )
-        if 300 <= response.status_code < 400:
-            raise OdooUnavailableError(
-                "Odoo redirected the version request; redirects are not accepted."
-            )
-        response.raise_for_status()
-        payload = response.json()
-        result = payload.get("result", payload)
+        result = OdooLegacyRpcAdapter(config)._server("common").version()
+        if not isinstance(result, dict):
+            raise ValueError("Invalid version response")
         server_version = str(
             result.get("server_version")
             or result.get("server_serie")
@@ -263,11 +247,16 @@ def detect_odoo_version(config: OdooConfig) -> dict[str, Any]:
             "major": major,
             "server_serie": str(result.get("server_serie") or server_version),
         }
-    except requests.RequestException as exc:
+    except (
+        OSError,
+        xmlrpc.client.Fault,
+        xmlrpc.client.ProtocolError,
+        xmlrpc.client.ResponseError,
+    ) as exc:
         raise OdooUnavailableError(
-            f"Could not reach Odoo: {type(exc).__name__}"
+            f"Could not retrieve Odoo XML-RPC version: {type(exc).__name__}"
         ) from exc
-    except (ValueError, TypeError, json.JSONDecodeError) as exc:
+    except (ValueError, TypeError) as exc:
         raise OdooUnavailableError(
             "Odoo version endpoint returned an invalid response."
         ) from exc
@@ -304,121 +293,6 @@ class OdooAdapter:
 
     def search_count(self, model: str, domain: list[Any]) -> int:
         raise NotImplementedError
-
-
-class OdooJson2Adapter(OdooAdapter):
-    name = "JSON-2"
-
-    def __init__(self, config: OdooConfig):
-        self.config = config
-
-    def _call(
-        self,
-        model: str,
-        method: str,
-        body: dict[str, Any] | None = None,
-    ) -> Any:
-        try:
-            response = requests.post(
-                f"{self.config.base_url}/json/2/{model}/{method}",
-                headers={
-                    "Authorization": f"bearer {self.config.api_key}",
-                    "Content-Type": "application/json",
-                    "X-Odoo-Database": self.config.database,
-                    "User-Agent": "AI-Employee-Training-Management",
-                },
-                json=body or {},
-                timeout=self.config.timeout,
-                allow_redirects=False,
-            )
-        except requests.Timeout as exc:
-            raise OdooUnavailableError(
-                "Odoo API timed out."
-            ) from exc
-        except requests.RequestException as exc:
-            raise OdooUnavailableError(
-                f"Could not reach Odoo: {type(exc).__name__}"
-            ) from exc
-
-        if response.status_code in {401, 403}:
-            raise OdooAuthenticationError(
-                "Odoo rejected the API key or the integration account."
-            )
-        if response.status_code == 404:
-            raise OdooUnavailableError(
-                "The Odoo JSON-2 API route is unavailable."
-            )
-        if response.status_code == 429:
-            raise OdooUnavailableError(
-                "Odoo rate-limited the integration request."
-            )
-        if 300 <= response.status_code < 400:
-            raise OdooUnavailableError(
-                "Odoo redirected the API request; redirects are not accepted."
-            )
-        if response.status_code >= 400:
-            raise OdooFetchError(_safe_http_error(response))
-        try:
-            return response.json()
-        except ValueError as exc:
-            raise OdooFetchError(
-                "Odoo JSON-2 returned an invalid JSON response."
-            ) from exc
-
-    def test_connection(self) -> dict[str, Any]:
-        count = self.search_count("hr.employee", [])
-        fields = self.fields_get("hr.employee")
-        return {
-            "employee_model_access": "available",
-            "employee_count": count,
-            "available_employee_fields": sorted(fields),
-        }
-
-    def fields_get(self, model: str) -> dict[str, dict[str, Any]]:
-        response = self._call(
-            model,
-            "fields_get",
-            {"attributes": ["string", "help", "type", "relation"]},
-        )
-        if not isinstance(response, dict):
-            raise OdooPermissionError(
-                f"Field discovery returned no field metadata for {model}."
-            )
-        return response
-
-    def search_count(self, model: str, domain: list[Any]) -> int:
-        response = self._call(model, "search_count", {"domain": domain})
-        if not isinstance(response, int):
-            raise OdooFetchError(
-                f"Odoo returned an invalid count for {model}."
-            )
-        return response
-
-    def search_read(
-        self,
-        model: str,
-        domain: list[Any],
-        fields: list[str],
-        *,
-        offset: int = 0,
-        limit: int = 500,
-    ) -> list[dict[str, Any]]:
-        response = self._call(
-            model,
-            "search_read",
-            {
-                "domain": domain,
-                "fields": fields,
-                "offset": offset,
-                "limit": limit,
-                "order": "id asc",
-            },
-        )
-        if not isinstance(response, list):
-            raise OdooFetchError(
-                f"Odoo returned an invalid employee record list for {model}."
-            )
-        return response
 
 
 class _TimeoutTransport(xmlrpc.client.Transport):
@@ -469,7 +343,11 @@ class OdooLegacyRpcAdapter(OdooAdapter):
                 self.config.api_key,
                 {},
             )
-        except (xmlrpc.client.ProtocolError, xmlrpc.client.ResponseError) as exc:
+        except (
+            xmlrpc.client.Fault,
+            xmlrpc.client.ProtocolError,
+            xmlrpc.client.ResponseError,
+        ) as exc:
             raise OdooUnavailableError(
                 f"Odoo XML-RPC was unavailable: {type(exc).__name__}"
             ) from exc
@@ -508,9 +386,13 @@ class OdooLegacyRpcAdapter(OdooAdapter):
                     "attributes": ["string", "help", "type", "relation"],
                 },
             )
-        except (xmlrpc.client.Fault, xmlrpc.client.ProtocolError) as exc:
+        except xmlrpc.client.Fault as exc:
             raise OdooPermissionError(
                 f"Odoo denied access to field metadata for {model}."
+            ) from exc
+        except (OSError, xmlrpc.client.ProtocolError, xmlrpc.client.ResponseError) as exc:
+            raise OdooUnavailableError(
+                f"Odoo XML-RPC field discovery was unavailable: {type(exc).__name__}"
             ) from exc
 
     def search_count(self, model: str, domain: list[Any]) -> int:
@@ -527,9 +409,13 @@ class OdooLegacyRpcAdapter(OdooAdapter):
                     {},
                 )
             )
-        except (xmlrpc.client.Fault, xmlrpc.client.ProtocolError) as exc:
+        except xmlrpc.client.Fault as exc:
             raise OdooPermissionError(
                 f"Odoo denied access to {model}."
+            ) from exc
+        except (OSError, xmlrpc.client.ProtocolError, xmlrpc.client.ResponseError) as exc:
+            raise OdooUnavailableError(
+                f"Odoo XML-RPC count was unavailable: {type(exc).__name__}"
             ) from exc
 
     def search_read(
@@ -557,9 +443,13 @@ class OdooLegacyRpcAdapter(OdooAdapter):
                     "order": "id asc",
                 },
             )
-        except (xmlrpc.client.Fault, xmlrpc.client.ProtocolError) as exc:
+        except xmlrpc.client.Fault as exc:
             raise OdooPermissionError(
                 f"Odoo denied access to employee records."
+            ) from exc
+        except (OSError, xmlrpc.client.ProtocolError, xmlrpc.client.ResponseError) as exc:
+            raise OdooUnavailableError(
+                f"Odoo XML-RPC search was unavailable: {type(exc).__name__}"
             ) from exc
         if not isinstance(records, list):
             raise OdooFetchError("Odoo returned invalid employee records.")
@@ -577,25 +467,15 @@ class OdooClient:
         self.adapter = adapter
 
     def select_adapter(self) -> OdooAdapter:
-        if self.adapter is not None:
-            return self.adapter
         version = detect_odoo_version(self.config)
         major = version["major"]
-        if major not in SUPPORTED_MAJOR_VERSIONS:
+        if major != SUPPORTED_MAJOR_VERSION:
             raise OdooUnavailableError(
-                f"Odoo {major}.0 is outside the supported compatibility range "
-                "(17 through 20)."
+                f"Odoo {major}.0 is not supported; only Odoo 17 is supported."
             )
 
-        if major >= 19:
-            json2 = OdooJson2Adapter(self.config)
-            try:
-                json2.test_connection()
-                self.adapter = json2
-                return json2
-            except (OdooAuthenticationError, OdooUnavailableError, OdooFetchError):
-                pass
-
+        if self.adapter is not None:
+            return self.adapter
         legacy = OdooLegacyRpcAdapter(self.config)
         legacy.test_connection()
         self.adapter = legacy
@@ -604,10 +484,9 @@ class OdooClient:
     def test_connection(self) -> dict[str, Any]:
         version = detect_odoo_version(self.config)
         major = version["major"]
-        if major not in SUPPORTED_MAJOR_VERSIONS:
+        if major != SUPPORTED_MAJOR_VERSION:
             raise OdooUnavailableError(
-                f"Odoo {major}.0 is outside the supported compatibility range "
-                "(17 through 20)."
+                f"Odoo {major}.0 is not supported; only Odoo 17 is supported."
             )
         adapter = self.select_adapter()
         diagnostic = adapter.test_connection()

@@ -70,7 +70,7 @@ export async function authenticatedFetch(
   const response = await fetch(url.toString(), {
     ...init,
     headers,
-    credentials: "same-origin",
+    credentials: "include",
   });
   if (response.status === 401) {
     window.dispatchEvent(new Event("auth:expired"));

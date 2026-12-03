@@ -181,3 +181,4 @@ class Course(Base):
         "PlanCourse",
         back_populates="course"
     )
+

@@ -19,6 +19,7 @@ type Requirement = {
   required_proficiency: number | null;
   competency_id: number | null;
   required_level_id: number | null;
+  source_profile_requirement_id: number | null;
   importance: string;
   approval_status: "Pending" | "Approved" | "Rejected";
   approved_by: number | null;
@@ -35,6 +36,7 @@ type TNAData = {
 
 type FrameworkVersion = { id: number; framework_name: string; version_label: string; status: string };
 type FrameworkDetail = {
+  framework: { id: number };
   scales: Array<{ id: number; levels: Array<{ id: number; level_code: string; scale_id: number }> }>;
   competencies: Array<{
     id: number;
@@ -42,6 +44,18 @@ type FrameworkDetail = {
     competency_name: string;
     competency_kind: string;
     category: string | null;
+  }>;
+  profiles: Array<{
+    profile_name: string;
+    requirements: Array<{
+      id: number;
+      competency_id: number;
+      minimum_level_id: number;
+      minimum_level_code: string;
+      source_sheet: string | null;
+      source_row: number | null;
+      is_enabled: boolean;
+    }>;
   }>;
 };
 
@@ -116,6 +130,9 @@ function JobRequirementsContent() {
   const [proficiency, setProficiency] = useState("3");
   const [importance, setImportance] = useState("Medium");
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [profileRequirementId, setProfileRequirementId] = useState("");
+  const [profileTargetJob, setProfileTargetJob] = useState("");
+  const [profileImportance, setProfileImportance] = useState("");
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -216,6 +233,14 @@ function JobRequirementsContent() {
       .filter((title) => title && title.trim().length > 0 && title !== "string")
       .sort((a, b) => a.localeCompare(b));
   }, [positions, requirements]);
+  const profileRequirements = (
+    frameworkDetail?.framework.id === Number(frameworkId) ? frameworkDetail.profiles : []
+  ).flatMap((profile) =>
+    profile.requirements.filter((item) => item.is_enabled).map((item) => ({
+      ...item,
+      profileName: profile.profile_name,
+    })),
+  );
 
   const filteredRequirements = useMemo(() => {
     return requirements.filter((requirement) => {
@@ -377,6 +402,32 @@ function JobRequirementsContent() {
     }
   }
 
+  async function stageProfileRequirement(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    setMessage("");
+    try {
+      await apiRequest<Requirement>("/api/job-skills/from-profile", {
+        method: "POST",
+        body: JSON.stringify({
+          profile_requirement_id: Number(profileRequirementId),
+          job_title: profileTargetJob,
+          importance: profileImportance,
+        }),
+      });
+      setProfileRequirementId("");
+      setProfileTargetJob("");
+      setProfileImportance("");
+      setMessage("Imported requirement mapped to the selected job and submitted for approval.");
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to map the imported requirement.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <main className="job-skills-page">
       <header className="job-skills-header">
@@ -429,6 +480,44 @@ function JobRequirementsContent() {
           <strong>{approvedCount}</strong>
         </div>
       </section>
+
+      {canEdit && profileRequirements.length > 0 && <section className="job-skills-panel">
+        <div className="job-skills-section-heading">
+          <div>
+            <h2>Review imported profile requirements</h2>
+            <p>Select the actual job title and importance explicitly. The mapped requirement remains pending until approved.</p>
+          </div>
+        </div>
+        <form className="job-skills-form" onSubmit={stageProfileRequirement}>
+          <label>
+            Imported requirement
+            <select value={profileRequirementId} onChange={(event) => setProfileRequirementId(event.target.value)} required>
+              <option value="">Select an imported requirement</option>
+              {profileRequirements.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.profileName} · {competencyMap.get(item.competency_id)?.competency_name ?? `Competency ${item.competency_id}`} · {item.minimum_level_code}
+                  {item.source_sheet ? ` · ${item.source_sheet}, row ${item.source_row}` : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Actual job position
+            <select value={profileTargetJob} onChange={(event) => setProfileTargetJob(event.target.value)} required>
+              <option value="">Select a position</option>
+              {jobTitles.map((title) => <option value={title} key={title}>{title}</option>)}
+            </select>
+          </label>
+          <label>
+            Importance
+            <select value={profileImportance} onChange={(event) => setProfileImportance(event.target.value)} required>
+              <option value="">Select importance</option>
+              {["Unspecified", "Low", "Medium", "High", "Critical"].map((item) => <option key={item} value={item}>{item}</option>)}
+            </select>
+          </label>
+          <button type="submit" disabled={saving}>Create pending requirement</button>
+        </form>
+      </section>}
 
       {canEdit && <section className="job-skills-panel">
         <div className="job-skills-section-heading">
@@ -483,6 +572,9 @@ function JobRequirementsContent() {
                   value={frameworkId}
                   onChange={(event) => {
                     setFrameworkId(event.target.value);
+                    setProfileRequirementId("");
+                    setProfileTargetJob("");
+                    setProfileImportance("");
                     setCompetencyId("");
                     setRequiredLevelId("");
                   }}
@@ -731,6 +823,9 @@ function JobRequirementsContent() {
                           || (requirement.competency_id !== null
                             ? `Framework competency #${requirement.competency_id}`
                             : `Skill #${requirement.skill_id}`)}
+                        {requirement.source_profile_requirement_id !== null && (
+                          <small> · Imported profile requirement #{requirement.source_profile_requirement_id}</small>
+                        )}
                       </td>
                       <td>
                         {requirement.competency_id !== null

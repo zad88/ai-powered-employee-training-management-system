@@ -35,12 +35,21 @@ export async function POST(request: NextRequest) {
     username: body.email,
     password: body.password,
   });
-  const loginResponse = await fetch(new URL("/auth/login", backend), {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: form,
-    cache: "no-store",
-  });
+  let loginResponse: Response;
+  try {
+    loginResponse = await fetch(new URL("/auth/login", backend), {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: form,
+      cache: "no-store",
+    });
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    return NextResponse.json(
+      { detail: "Sign in could not reach the authentication service. Please retry." },
+      { status: 502 },
+    );
+  }
   const loginBody: unknown = await loginResponse.json().catch(() => null);
   if (
     !loginResponse.ok ||
@@ -53,14 +62,26 @@ export async function POST(request: NextRequest) {
       typeof loginBody === "object" && loginBody !== null && "detail" in loginBody
         ? loginBody.detail
         : "Login failed.";
-    return NextResponse.json({ detail }, { status: loginResponse.status || 502 });
+    return NextResponse.json(
+      { detail },
+      { status: loginResponse.ok ? 502 : loginResponse.status },
+    );
   }
 
   const accessToken = loginBody.access_token;
-  const profileResponse = await fetch(new URL("/auth/me", backend), {
-    headers: { Authorization: `Bearer ${accessToken}` },
-    cache: "no-store",
-  });
+  let profileResponse: Response;
+  try {
+    profileResponse = await fetch(new URL("/auth/me", backend), {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      cache: "no-store",
+    });
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    return NextResponse.json(
+      { detail: "Sign in could not reach the authentication service. Please retry." },
+      { status: 502 },
+    );
+  }
   if (!profileResponse.ok) {
     return NextResponse.json(
       { detail: `Profile lookup failed (${profileResponse.status}).` },

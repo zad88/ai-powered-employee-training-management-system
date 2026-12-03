@@ -370,14 +370,14 @@ def enforce_business_route_policy(request: Request) -> None:
         allowed = read_all if method == "GET" else training_manager
     elif route_path.startswith("/training-plans"):
         if route_path.endswith("/approval"):
-            allowed = director_approval
+            allowed = director_approval | {"Manager"}
         elif method in {"POST", "PUT", "PATCH"}:
             allowed = team_admin
     elif route_path.startswith("/plan-courses"):
         allowed = read_all if method == "GET" else team_admin
     elif route_path.startswith("/enrollments"):
         if route_path.endswith("/approval"):
-            allowed = director_approval
+            allowed = director_approval | {"Manager"}
         elif route_path.endswith("/fail"):
             allowed = {"Training Manager", "Director", "Manager"}
         elif route_path.endswith("/complete"):

@@ -49,9 +49,7 @@ catalogue, training plans, execution tracking, and operational reports.
   separately from the main application database.
 
 The Compose file at the repository root starts PostgreSQL only; the backend
-and frontend are run as local development processes. The separate
-`docker-compose.odoo.yml` is an optional Odoo test environment, not required to
-run the application.
+and frontend are run as local development processes.
 
 ## Repository layout
 
@@ -81,7 +79,9 @@ and API operations vary by role.
 
 Approval is workflow-specific: framework assessments, assessor
 authorizations, course mappings, and training plans have review or approval
-states. Pending course mappings are not used for recommendations. The UI
+states. Pending course mappings are not used for recommendations. Managers may
+approve training plans and enrolments for their direct reports;
+Training Managers and Directors retain their company-wide approval scope. The UI
 restricts some actions, but role enforcement is not uniform across every
 approval API: some endpoints rely on authenticated company membership and
 record scope without independently requiring a particular manager role.
@@ -415,6 +415,10 @@ profile requirements.
 
 Framework TNA uses approved framework requirements and approved confirmed
 assessments. Missing assessments remain distinct from confirmed skill gaps.
+Competency-specific level definitions take precedence over a scale-level
+definition when checking completeness. The TNA and Reports pages allow users
+to select a published framework; their legacy option uses legacy requirements
+and assessments instead.
 The client's Core-point and experience-overlap rules remain disabled until
 their exact interpretation is confirmed. AI course-to-competency suggestions
 are pending until a human approves them; only approved mappings may be used
@@ -444,7 +448,12 @@ L0-L4 and soft-skill Level 1-5 scales. Technical points are 0, 1, 4, 8, and 12.
 Per-competency level definitions and topic rows retain source provenance;
 missing technical L4 definitions remain incomplete. Exact parent-skill matches
 are required for topics. Soft job-title requirements are imported as explicit
-profile-level requirements. Career-track source text is preserved, but its
+profile-level requirements. In Job Requirements, a Training Manager can
+explicitly map a published profile requirement to a selected job title and
+importance; the resulting requirement remains pending until approved. Its
+source profile requirement is retained for provenance. Employee job titles
+are not changed by this mapping. Migration `8c41d7b6e203` is required for
+the source link. Career-track source text is preserved, but its
 threshold/experience rules remain unconfirmed and disabled. Assessor rows
 promote only as inactive pending authorizations; a company account must be
 explicitly linked before a reviewer can approve them. The 14 technical names
@@ -462,7 +471,14 @@ The **Training Execution** page uses the existing session and enrollment APIs
 for approval, progress, attendance, course assessments, certificates, and
 feedback. Scheduled sessions are visible to same-company users so they can be
 discovered before enrolment; assignments, attendance, and enrollment details
-remain restricted by company and role. **Reports** combines visible employee,
+remain restricted by company and role. New enrolment requests must select an
+approved plan course for the employee and a session of that course. Existing
+enrolments remain unlinked rather than being automatically assigned to plans;
+the database migration must be applied before using the updated API.
+The enrolment link is added by migration `df7a891c12e3`.
+Enrolment completion currently does not validate attendance or assessment
+outcomes; it must not be used as evidence of completion until those rules are
+implemented and agreed. **Reports** combines visible employee,
 course, enrollment, plan, and deterministic TNA data. Its totals reflect the
 current user's permitted records and are not a substitute for an audited
 financial export.
@@ -586,7 +602,13 @@ imported; the active authenticated company membership determines ownership.
 Invalid rows are not silently discarded: their errors and warnings are shown
 in the preview and retained with the import history.
 
-## Odoo employee import integration
+For completed file imports with errors, saved email corrections can be
+reprocessed only after explicit confirmation and are revalidated against the
+current company employees and manager relationships. Other issue types require
+separate review. Odoo batches cannot use this legacy reprocessing route: fetch
+a fresh Odoo preview and review source changes before confirming it.
+
+## Odoo 17 employee import integration
 
 Training Managers configure one Odoo source per application company from
 **Employee Imports**. The API key is encrypted before it is stored; connection
@@ -614,22 +636,21 @@ URL credentials, paths, query strings, and redirects. Use HTTPS for remote
 Odoo servers; plain HTTP is accepted only for loopback development.
 
 In the UI, enter the Odoo origin, database, integration username, and API key,
-save the connection, then test it. For Odoo's local test instance, use
-`http://localhost:8069` and add `localhost:8069` to the allowlist. The Odoo
-version is detected from the server rather than assumed.
+save the connection, then test it. An independently provisioned local Odoo 17
+instance may use `http://localhost:8069`; add `localhost:8069` to the allowlist.
+The Odoo version is detected from the server rather than assumed.
 
 Create a dedicated Odoo integration user and grant read-only access to
 `hr.employee`, `hr.department`, `hr.job`, and `res.company`. Generate its API
 key under the Odoo user's Preferences / Account Security / New API Key. The
 integration only calls read methods; it does not create, update, or delete
-Odoo records. Odoo company selection and imported records are scoped to the
-authenticated application company's connection and membership.
+Odoo records. Imported records belong to the authenticated application company.
+The optional Odoo company filter can otherwise include all companies visible
+to the integration account; confirm the intended source-company scope.
 
-The connector supports Odoo 17 and 18 through the documented XML-RPC API,
-Odoo 19 and 20 through JSON-2 when available, and XML-RPC fallback where
-authenticated legacy RPC remains available. Odoo 19 JSON-2 requires bearer API
-key authentication and may be unavailable on editions or plans that do not
-expose the external API. Version detection is read-only.
+The connector supports Odoo 17 only, using the documented XML-RPC common and
+object endpoints. External API access depends on the Odoo deployment and plan.
+Version detection is read-only.
 
 The Odoo data is fetched in pages, normalized through the existing employee
 column mapping and validation pipeline, and staged as a normal company-scoped
@@ -641,8 +662,8 @@ source snapshots with previously imported data; changed rows require an
 explicit **Update** or **Keep unchanged** decision. A confirmed update changes
 only mapped, non-empty fields; unmapped and empty source fields retain their
 local values. An existing application's `employee_id` is not overwritten by
-Odoo updates. Archived Odoo employees are marked inactive only when imported
-with archived records included. Employees missing from Odoo are never deleted.
+Odoo updates. The archived-record option does not currently disable Odoo's
+default active-record filter. Employees missing from Odoo are never deleted.
 
 Each fetch and its outcome appear in company-scoped import history, including
 the last confirmed import time and status. Manual fetch is the synchronization
@@ -655,11 +676,8 @@ For deployments still using server-managed environment credentials, set
 This legacy mode is deliberately restricted to that company; prefer the
 company-specific UI configuration.
 
-For the supplied local test environment, no Docker data or containers need to
-change. Keep `odoo_test`, `odoo_test_db`, `training_db`, and their volumes
-untouched. Odoo 19 is available at `http://localhost:8069`; the test database
-is `odoo_training_test`. Start or stop only your application processes, not
-the existing database containers.
+Existing local Odoo containers and volumes are not modified by removing the
+obsolete Odoo 19 Compose definition. Do not use them to validate Odoo 17.
 
 Common PowerShell commands:
 

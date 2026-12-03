@@ -32,6 +32,12 @@ class Enrollment(Base):
         nullable=False
     )
 
+    plan_course_id: Mapped[int | None] = mapped_column(
+        ForeignKey("plan_courses.plan_course_id"),
+        nullable=True,
+        index=True,
+    )
+
     session_id: Mapped[int] = mapped_column(
         ForeignKey("course_sessions.session_id"),
         nullable=False,
@@ -138,8 +144,11 @@ class Enrollment(Base):
         back_populates="enrollments"
     )
 
+    plan_course = relationship("PlanCourse", back_populates="enrollments")
+
         # Assessment attempts for this enrollment
     assessments = relationship(
         "EnrollmentAssessment",
         back_populates="enrollment"
     )
+

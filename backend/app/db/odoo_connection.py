@@ -57,3 +57,4 @@ class OdooConnection(Base):
         nullable=False,
         default=lambda: datetime.now(timezone.utc),
     )
+

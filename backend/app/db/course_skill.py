@@ -119,3 +119,4 @@ class CourseSkill(Base):
         "Skill",
         back_populates="course_skills"
     )
+

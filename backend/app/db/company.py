@@ -29,3 +29,4 @@ class Company(Base):
         "Course",
         back_populates="company"
     )
+

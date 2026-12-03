@@ -28,6 +28,7 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 @router.post("/login", response_model=TokenResponse)
 def login(
+    response: Response,
     form_data: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db),
 ):
@@ -55,9 +56,21 @@ def login(
             detail="Incorrect email or password.",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return TokenResponse(
-        access_token=create_access_token(user.user_id, user.auth_version)
+    
+    access_token = create_access_token(user.user_id, user.auth_version)
+    
+    # Set the token as a secure HTTP-only cookie
+    response.set_cookie(
+        ACCESS_TOKEN_COOKIE,
+        access_token,
+        max_age=3600,  # 1 hour
+        path="/",
+        secure=os.getenv("NODE_ENV", "").lower() == "production",
+        httponly=True,
+        samesite="lax",
     )
+    
+    return TokenResponse(access_token=access_token)
 
 
 @router.get("/me", response_model=UserResponse)

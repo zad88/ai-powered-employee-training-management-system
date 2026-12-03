@@ -6,6 +6,8 @@ import { useAuth } from "../../components/auth-provider";
 
 type Employee = { id: number; employee_id: string; full_name: string };
 type Course = { id: number; course_title: string; course_duration_hours: number; provides_certificate: boolean };
+type TrainingPlan = { plan_id: number; employee_id: number; plan_status: string; approval_status: string };
+type PlanCourse = { plan_course_id: number; course_id: number; sequence_order: number };
 type Session = {
   session_id: number;
   course_id: number;
@@ -23,6 +25,7 @@ type Enrollment = {
   employee_id: number;
   course_id: number;
   session_id: number;
+  plan_course_id: number | null;
   status: string;
   approval_status: string;
   progress_percentage: number;
@@ -63,7 +66,7 @@ export default function TrainingExecutionPage() {
   const { activeMembership } = useAuth();
   const role = activeMembership?.role;
   const canManage = role === "Training Manager";
-  const canReview = canManage || role === "Director";
+  const canReview = canManage || role === "Director" || role === "Manager";
   const canRequestEnrollment = canManage || role === "Manager" || role === "Employee";
   const canAssess = canManage || role === "Manager";
   const canManageAttendance = canManage || role === "Manager";
@@ -75,6 +78,10 @@ export default function TrainingExecutionPage() {
   const [courses, setCourses] = useState<Course[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
+  const [plans, setPlans] = useState<TrainingPlan[]>([]);
+  const [planCourses, setPlanCourses] = useState<PlanCourse[]>([]);
+  const [planId, setPlanId] = useState("");
+  const [planCourseId, setPlanCourseId] = useState("");
   const [attendance, setAttendance] = useState<Attendance[]>([]);
   const [certificates, setCertificates] = useState<Certificate[]>([]);
   const [assessments, setAssessments] = useState<Assessment[]>([]);
@@ -112,7 +119,7 @@ export default function TrainingExecutionPage() {
     setLoading(true);
     setError("");
     try {
-      const [employeeData, courseData, sessionData, enrollmentData, attendanceData, certificateData, assessmentData, feedbackData] = await Promise.all([
+      const [employeeData, courseData, sessionData, enrollmentData, attendanceData, certificateData, assessmentData, feedbackData, planData] = await Promise.all([
         request<Employee[]>("/api/employees"),
         request<Course[]>("/api/courses/"),
         request<Session[]>("/api/course-sessions/"),
@@ -121,6 +128,7 @@ export default function TrainingExecutionPage() {
         request<Certificate[]>("/api/course-certificates/"),
         request<Assessment[]>("/api/enrollment-assessments/"),
         request<Feedback[]>("/api/session-feedback/"),
+        request<TrainingPlan[]>("/api/training-plans/"),
       ]);
       setEmployees(Array.isArray(employeeData) ? employeeData : []);
       setCourses(Array.isArray(courseData) ? courseData : []);
@@ -130,6 +138,7 @@ export default function TrainingExecutionPage() {
       setCertificates(Array.isArray(certificateData) ? certificateData : []);
       setAssessments(Array.isArray(assessmentData) ? assessmentData : []);
       setFeedback(Array.isArray(feedbackData) ? feedbackData : []);
+      setPlans(Array.isArray(planData) ? planData : []);
       setEnrollmentEmployeeId((current) =>
         current || String(activeMembership?.employee_id ?? employeeData[0]?.id ?? ""),
       );
@@ -151,6 +160,19 @@ export default function TrainingExecutionPage() {
     const timer = window.setTimeout(() => void loadData(), 0);
     return () => window.clearTimeout(timer);
   }, [loadData]);
+
+  useEffect(() => {
+    let active = true;
+    if (!planId) return;
+    request<PlanCourse[]>(`/api/plan-courses/?plan_id=${encodeURIComponent(planId)}`)
+      .then((items) => {
+        if (active) setPlanCourses(items);
+      })
+      .catch((reason) => {
+        if (active) setError(reason instanceof Error ? reason.message : "Unable to load plan courses.");
+      });
+    return () => { active = false; };
+  }, [planId]);
 
   async function mutate(path: string, method: string, payload?: unknown, successMessage = "Training record updated.") {
     setSaving(true);
@@ -205,10 +227,11 @@ export default function TrainingExecutionPage() {
 
   async function requestEnrollment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!sessionId || !enrollmentEmployeeId) return;
+    if (!sessionId || !enrollmentEmployeeId || !planCourseId) return;
     await mutate("/api/enrollments/", "POST", {
       employee_id: Number(enrollmentEmployeeId),
       session_id: Number(sessionId),
+      plan_course_id: Number(planCourseId),
     }, "Enrollment request submitted.");
   }
 
@@ -280,6 +303,12 @@ export default function TrainingExecutionPage() {
   }
 
   const selectedSession = sessions.find((session) => String(session.session_id) === sessionId);
+  const selectedPlanCourse = planCourses.find((item) => String(item.plan_course_id) === planCourseId);
+  const eligiblePlans = plans.filter((plan) =>
+    plan.employee_id === Number(enrollmentEmployeeId)
+    && plan.approval_status === "Approved"
+    && ["Approved", "Active"].includes(plan.plan_status),
+  );
 
   return (
     <main className="content framework-content">
@@ -366,24 +395,62 @@ export default function TrainingExecutionPage() {
           <form className="framework-form" onSubmit={requestEnrollment}>
             <label>
               Employee
-              <select value={enrollmentEmployeeId} onChange={(event) => setEnrollmentEmployeeId(event.target.value)} required>
+              <select value={enrollmentEmployeeId} onChange={(event) => {
+                setEnrollmentEmployeeId(event.target.value);
+                setPlanId("");
+                setPlanCourseId("");
+                setPlanCourses([]);
+              }} required>
                 <option value="">Select an employee</option>
                 {employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.full_name} · {employee.employee_id}</option>)}
+              </select>
+            </label>
+            <label>
+              Approved training plan
+              <select value={planId} onChange={(event) => {
+                setPlanId(event.target.value);
+                setPlanCourseId("");
+                setPlanCourses([]);
+              }} required>
+                <option value="">Select an approved plan</option>
+                {eligiblePlans.map((plan) => (
+                  <option key={plan.plan_id} value={plan.plan_id}>
+                    Plan {plan.plan_id} · {plan.plan_status}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Course in plan
+              <select value={planCourseId} onChange={(event) => {
+                setPlanCourseId(event.target.value);
+                setSessionId("");
+              }} required>
+                <option value="">Select a plan course</option>
+                {planCourses.map((item) => (
+                  <option key={item.plan_course_id} value={item.plan_course_id}>
+                    {item.sequence_order}. {courseName(item.course_id)}
+                  </option>
+                ))}
               </select>
             </label>
             <label>
               Scheduled session
               <select value={sessionId} onChange={(event) => setSessionId(event.target.value)} required>
                 <option value="">Select a session</option>
-                {sessions.filter((session) => session.session_status === "Scheduled").map((session) => (
+                {sessions.filter((session) =>
+                  session.session_status === "Scheduled"
+                  && session.course_id === selectedPlanCourse?.course_id
+                ).map((session) => (
                   <option key={session.session_id} value={session.session_id}>
                     {courseName(session.course_id)} · {session.start_datetime.slice(0, 10)}
                   </option>
                 ))}
               </select>
             </label>
-            <button disabled={saving || !sessions.length}>Request enrolment</button>
+            <button disabled={saving || !selectedPlanCourse || !selectedSession || selectedSession.course_id !== selectedPlanCourse.course_id}>Request enrolment</button>
           </form>
+          {!loading && eligiblePlans.length === 0 && <p className="framework-message">This employee has no approved training plan available for enrolment.</p>}
           {selectedSession && <p>Registration deadline: {selectedSession.registration_deadline.replace("T", " ")}</p>}
         </div>}
       </section>
@@ -403,6 +470,7 @@ export default function TrainingExecutionPage() {
                 {enrollment.status} · Approval {enrollment.approval_status}
                 {" · "}Progress {enrollment.progress_percentage}%
               </span>
+              <small>{enrollment.plan_course_id === null ? "Legacy enrolment without a linked plan" : `Plan course ${enrollment.plan_course_id}`}</small>
               {enrollment.failure_reason && <small>Failure: {enrollment.failure_reason}</small>}
               {enrollment.withdrawal_reason && <small>Withdrawal: {enrollment.withdrawal_reason}</small>}
               <div className="framework-assessment-actions">

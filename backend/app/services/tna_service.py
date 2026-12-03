@@ -8,6 +8,7 @@ from backend.app.db.competency_framework import (
     CareerTrackRequirement,
     CompetencyFrameworkVersion,
     CompetencyLevel,
+    CompetencyLevelDefinition,
     CompetencyScale,
     EmployeeCareerTrack,
     FrameworkCompetency,
@@ -362,6 +363,23 @@ def analyze_framework_tna(
     if framework.status != "Published":
         raise ValueError("TNA requires a published competency framework version.")
 
+    definitions = {
+        (definition.competency_id, definition.level_id): definition.definition_complete
+        for definition in db.query(CompetencyLevelDefinition).join(
+            FrameworkCompetency,
+            FrameworkCompetency.id == CompetencyLevelDefinition.competency_id,
+        ).filter(
+            FrameworkCompetency.company_id == company_id,
+            FrameworkCompetency.framework_version_id == framework_version_id,
+        ).all()
+    }
+
+    def definition_complete(competency_id: int, level: CompetencyLevel) -> bool:
+        return definitions.get(
+            (competency_id, level.id),
+            level.definition_complete,
+        )
+
     employee_query = db.query(Employee).filter(
         Employee.company_id == company_id,
         Employee.is_active.is_(True),
@@ -425,7 +443,7 @@ def analyze_framework_tna(
             "required_level_code": level.level_code,
             "required_level_order": level.order_index,
             "required_points": level.points,
-            "required_definition_complete": level.definition_complete,
+            "required_definition_complete": definition_complete(competency.id, level),
             "importance": requirement.importance,
             "requirement_source": "Job Title",
         })
@@ -485,7 +503,7 @@ def analyze_framework_tna(
             "required_level_code": level.level_code,
             "required_level_order": level.order_index,
             "required_points": level.points,
-            "required_definition_complete": level.definition_complete,
+            "required_definition_complete": definition_complete(competency.id, level),
             "importance": None,
             "requirement_source": f"Career Track: {track.track_name}",
         }
@@ -619,7 +637,7 @@ def analyze_framework_tna(
                 department_stats[department]["assessments_needed"] += 1
             else:
                 assessment, current_level = current
-                if not current_level.definition_complete:
+                if not definition_complete(competency_id, current_level):
                     status = "Assessment Definition Incomplete"
                     total_incomplete_requirements += 1
                     department_stats[department]["incomplete_requirements"] += 1
