@@ -28,6 +28,21 @@ catalogue, training plans, execution tracking, and operational reports.
 - Show operational report summaries from records the signed-in user is allowed
   to access. These summaries are not audited financial or compliance exports.
 
+## Implementation status
+
+| Workflow | Status |
+| --- | --- |
+| Training needs analysis | Rule-based gap analysis and an optional AI insight workflow are implemented. The AI step requires a configured provider; live provider testing remains pending. |
+| Course recommendations and planning | Rule-based recommendations and manager-selected pending draft plans are implemented. No AI provider is required and no one is enrolled automatically. |
+| Training execution agent | Not implemented. The application has pages for manually managing sessions, enrolments, attendance, and completion. |
+| Reporting agent | Not implemented. The Reports page provides operational summaries from available records. |
+
+These are separate LangGraph workflows, not a fully automated end-to-end
+orchestrator. Users start the steps separately and review decisions. The
+Overview page distinguishes available application pages from agent status.
+Reliable results require verified employee data, approved job requirements,
+real reviewed assessments, and approved course-to-skill mappings.
+
 ## Architecture and technology
 
 - **Backend:** Python, FastAPI, Pydantic, SQLAlchemy, Alembic, and PostgreSQL.
@@ -62,6 +77,7 @@ and frontend are run as local development processes.
 | `backend/app/schemas/` | Request and response schemas |
 | `backend/app/services/` | Imports, validation, TNA, and integration services |
 | `backend/app/agents/tna/` | LangGraph TNA insight workflow |
+| `backend/app/agents/` | Separate TNA, rule-based recommendation, and draft-planning workflows |
 | `backend/migrations/` | Alembic migration history |
 | `backend/tests/` | Backend API, service, and integration tests |
 | `frontend/src/app/` | Next.js pages, including framework, imports, plans, execution, and reports |
@@ -537,6 +553,13 @@ downgrade/re-upgrade of `c9f8d2a17b40`. No configured database was used.
 - The company framework contains source definitions that are incomplete;
   notably, some technical competencies lack detailed definitions and missing
   L4 criteria remain marked incomplete. These require client review.
+- Test-only framework definitions and demonstration records must not be used
+  for real decisions. Review and replace placeholder employee details with
+  verified client information before operational use.
+- Course records with matching titles and different details require human
+  review; a matching title alone does not establish that records are duplicates.
+- Live AI provider testing remains pending; deterministic TNA, recommendations,
+  and draft planning do not require an AI provider.
 - The Core-point promotion threshold and experience-overlap rules remain
   disabled because their interpretation is unconfirmed.
 - Some workbook rows are intentionally excluded or left for identity
@@ -616,11 +639,21 @@ imported; the active authenticated company membership determines ownership.
 Invalid rows are not silently discarded: their errors and warnings are shown
 in the preview and retained with the import history.
 
+The legacy importer's `reported_manager_name` is informational; it does not
+establish a reporting relationship or grant access. The Employee Imports
+workflow can resolve manager names or IDs to company-local employee relationships
+after validation and confirmation. Review those links before importing; manager
+access also depends on the applicable authorization rules.
+
 For completed file imports with errors, saved email corrections can be
 reprocessed only after explicit confirmation and are revalidated against the
 current company employees and manager relationships. Other issue types require
 separate review. Odoo batches cannot use this legacy reprocessing route: fetch
 a fresh Odoo preview and review source changes before confirming it.
+
+Git saves project files, not the PostgreSQL database. Back up the database
+separately and store backups securely; do not commit employee data, credentials,
+or database dumps to the repository.
 
 ## Odoo 17 employee import integration
 
