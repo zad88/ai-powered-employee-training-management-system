@@ -21,6 +21,7 @@ from backend.app.db.competency_framework import (
     FrameworkCompetency,
 )
 from backend.app.core.llm import get_llm
+from backend.app.services.course_recommendations import approved_course_mappings
 from backend.app.schemas.course_skill import (
     CourseSkillCreate,
     CourseSkillApproval,
@@ -333,16 +334,9 @@ def get_approved_course_recommendations(
     db: Session = Depends(get_db),
 ):
     ensure_employee_access(context, db, employee_id)
-    mappings = db.query(CourseSkill, Course).join(
-        Course,
-        Course.id == CourseSkill.course_id,
-    ).filter(
-        CourseSkill.company_id == company_id,
-        CourseSkill.competency_id == competency_id,
-        CourseSkill.approval_status == "Approved",
-        Course.company_id == company_id,
-        Course.is_active.is_(True),
-    ).order_by(Course.course_title, Course.id).all()
+    mappings = approved_course_mappings(
+        db, company_id, competency_ids={competency_id}
+    )
     return [
         {
             "course_id": course.id,

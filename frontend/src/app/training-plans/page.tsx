@@ -83,10 +83,11 @@ export default function TrainingPlansPage() {
       setPlans(Array.isArray(planData) ? planData : []);
       setEmployees(Array.isArray(employeeData) ? employeeData : []);
       setCourses(Array.isArray(courseData) ? courseData : []);
+      const requestedPlanId = Number(new URLSearchParams(window.location.search).get("plan_id"));
       setSelectedPlanId((current) =>
         current !== null && planData.some((plan) => plan.plan_id === current)
           ? current
-          : planData[0]?.plan_id ?? null,
+          : planData.find((plan) => plan.plan_id === requestedPlanId)?.plan_id ?? planData[0]?.plan_id ?? null,
       );
       if (membershipEmployeeId && employeeData.some((employee) => employee.id === membershipEmployeeId)) {
         setEmployeeId((current) => current || String(membershipEmployeeId));

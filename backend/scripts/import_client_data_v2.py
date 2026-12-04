@@ -421,8 +421,17 @@ class EmployeeParserV2:
         """Extract employee records"""
         self.logger.info("Parsing employee records...")
         
-        # Try first sheet for employees
+        # Refuse ambiguous sheets such as a course catalog with a "Name" column.
         df = pd.read_excel(self.file_path, sheet_name=xls.sheet_names[0])
+        columns = set(df.columns)
+        if not (
+            ("Employee Name" in columns and ("Employee ID" in columns or "ID" in columns))
+            or ("Name" in columns and "Employee ID" in columns)
+        ):
+            raise ValueError(
+                "The first worksheet does not have recognizable employee identity "
+                "columns. Use Employee Imports to select and review the correct sheet."
+            )
         
         employees = []
         for idx, row in df.iterrows():

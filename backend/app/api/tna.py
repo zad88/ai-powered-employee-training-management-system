@@ -12,7 +12,11 @@ from backend.app.services.tna_service import (
     analyze_company_tna,
     analyze_framework_tna,
 )
-from backend.app.agents.tna.graph import tna_graph
+from backend.app.agents.orchestrator import (
+    recommendation_orchestrator,
+    training_orchestrator,
+)
+from backend.app.services.course_recommendations import approved_course_mappings
 
 
 router = APIRouter(
@@ -60,6 +64,49 @@ def get_company_tna(
         company_id=company_id,
         employee_ids=allowed_employee_ids(context, db),
     )
+
+
+@router.get("/course-recommendations")
+def get_tna_course_recommendations(
+    company_id: int,
+    framework_version_id: int | None = None,
+    context: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    analysis = get_company_tna(company_id, framework_version_id, context, db)
+    target_type = "competency_id" if framework_version_id is not None else "skill_id"
+    target_ids = {
+        gap[target_type]
+        for employee in analysis["employee_analysis"]
+        for gap in employee["confirmed_skill_gaps"]
+    }
+    mapping_rows = (
+        approved_course_mappings(db, company_id, competency_ids=target_ids)
+        if framework_version_id is not None
+        else approved_course_mappings(db, company_id, skill_ids=target_ids)
+    )
+    mappings = [
+        {
+            "target_id": getattr(mapping, target_type),
+            "course": {
+                "id": course.id,
+                "title": course.course_title,
+                "provider": course.course_provider,
+                "duration_hours": course.course_duration_hours,
+            },
+        }
+        for mapping, course in mapping_rows
+    ]
+    result = recommendation_orchestrator.invoke({
+        "analysis": analysis,
+        "mappings": mappings,
+        "target_type": target_type,
+        "recommendations": [],
+    })
+    return {
+        "analysis_status": analysis["summary"]["analysis_status"],
+        "recommendations": result["recommendations"],
+    }
 
 
 @router.post("/ai-analysis")
@@ -114,7 +161,7 @@ def run_ai_tna_analysis(
     }
 
     # Step 3: Execute the AI workflow.
-    result = tna_graph.invoke(initial_state)
+    result = training_orchestrator.invoke(initial_state)
 
     return {
         "company_id": company_id,

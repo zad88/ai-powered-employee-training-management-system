@@ -69,6 +69,10 @@ class Employee(Base):
         String(100), nullable=True
     )
 
+    reported_manager_name: Mapped[str | None] = mapped_column(
+        String(150), nullable=True
+    )
+
     manager_internal_id: Mapped[int | None] = mapped_column(
         ForeignKey("employees.id"), nullable=True
     )

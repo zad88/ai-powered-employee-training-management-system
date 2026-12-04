@@ -63,7 +63,20 @@ Place these files in `C:\Users\<USERNAME>\Downloads\`:
 
 3. **Training Management 2025 - Managers Only.xlsx**
    - Sheet: "Reporting"
-   - Columns: Name, Job Title, Department, Email, etc.
+   - Identified employee columns: HR Code, Name, and Manager.
+
+The root `import_data.py` script generates placeholder employee email addresses
+at `example.com`; these are not real contact addresses and must be replaced
+with verified employee emails. Job title, department, employment status,
+hire date, job level, and employment type are defaults, not verified employee
+details. The older `import_client_data_v2.py` employee parser refuses an
+ambiguous first sheet rather than treating course names as employees. Use the
+Employee Imports staging workflow to select and review a source sheet.
+The root importer stores manager names from the Reporting sheet as informational
+names only; it does not create reporting links or grant manager access from names.
+The root importer does not create assessments by default;
+`--sample-assessments` explicitly generates synthetic assessments for testing.
+Those samples are not real evaluations and remain pending review.
 
 ---
 

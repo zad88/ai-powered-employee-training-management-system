@@ -1,6 +1,7 @@
 ﻿"use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { authenticatedFetch } from "../../lib/api";
 import { useAuth } from "../../components/auth-provider";
 
@@ -40,6 +41,20 @@ type TNAData = {
 
 type FrameworkVersion = { id: number; framework_name: string; version_label: string; status: string };
 
+type CourseRecommendation = {
+  employee_id: number;
+  employee_code: string;
+  employee_name: string;
+  skill_name: string;
+  courses: { id: number; title: string; provider: string | null; duration_hours: number }[];
+};
+type EmployeeRecommendations = {
+  employee_id: number;
+  employee_code: string;
+  employee_name: string;
+  gaps: CourseRecommendation[];
+};
+
 type PositionAnalysis = {
   job_title: string;
   employee_count: number;
@@ -77,10 +92,19 @@ export default function TNADashboard() {
   const { activeMembership } = useAuth();
   const canGenerateAnalysis =
     activeMembership !== null && activeMembership.role !== "Employee";
+  const canCreatePlan =
+    activeMembership?.role === "Training Manager" || activeMembership?.role === "Manager";
   const [data, setData] = useState<TNAData | null>(null);
   const [frameworks, setFrameworks] = useState<FrameworkVersion[]>([]);
   const [frameworkVersionId, setFrameworkVersionId] = useState("");
   const [insights, setInsights] = useState<AIInsights | null>(null);
+  const [recommendations, setRecommendations] = useState<CourseRecommendation[] | null>(null);
+  const [recommendationsStatus, setRecommendationsStatus] = useState("");
+  const [recommendationsLoading, setRecommendationsLoading] = useState(false);
+  const [recommendationsError, setRecommendationsError] = useState("");
+  const [selectedCourses, setSelectedCourses] = useState<Record<number, number[]>>({});
+  const [savingPlan, setSavingPlan] = useState(false);
+  const [createdPlanId, setCreatedPlanId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [aiLoading, setAiLoading] = useState(false);
   const [error, setError] = useState("");
@@ -90,6 +114,12 @@ export default function TNADashboard() {
   const loadAnalysis = useCallback(async () => {
     setLoading(true);
     setError("");
+    setInsights(null);
+    setAiError("");
+    setRecommendations(null);
+    setRecommendationsError("");
+    setSelectedCourses({});
+    setCreatedPlanId(null);
 
     try {
       const tnaUrl = frameworkVersionId
@@ -165,6 +195,71 @@ export default function TNADashboard() {
     }
   }
 
+  async function loadRecommendations() {
+    setRecommendationsLoading(true);
+    setRecommendationsError("");
+    setRecommendations(null);
+    setSelectedCourses({});
+    setCreatedPlanId(null);
+    try {
+      const path = frameworkVersionId
+        ? `/api/tna/course-recommendations?framework_version_id=${frameworkVersionId}`
+        : "/api/tna/course-recommendations";
+      const response = await authenticatedFetch(path, { cache: "no-store" });
+      if (!response.ok) {
+        throw new Error(`Unable to load course recommendations (${response.status}).`);
+      }
+      const result: { analysis_status: string; recommendations: CourseRecommendation[] } = await response.json();
+      setRecommendationsStatus(result.analysis_status);
+      setRecommendations(result.recommendations);
+    } catch (reason) {
+      setRecommendationsError(reason instanceof Error ? reason.message : "Unable to load course recommendations.");
+    } finally {
+      setRecommendationsLoading(false);
+    }
+  }
+
+  async function createRecommendationPlan(employeeId: number) {
+    setSavingPlan(true);
+    setRecommendationsError("");
+    setCreatedPlanId(null);
+    try {
+      const response = await authenticatedFetch("/api/training-plans/from-recommendations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          employee_id: employeeId,
+          framework_version_id: frameworkVersionId ? Number(frameworkVersionId) : null,
+          course_ids: selectedCourses[employeeId] ?? [],
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(typeof result.detail === "string" ? result.detail : `Unable to create draft plan (${response.status}).`);
+      }
+      setCreatedPlanId(result.plan_id);
+      setSelectedCourses((current) => ({ ...current, [employeeId]: [] }));
+    } catch (reason) {
+      setRecommendationsError(reason instanceof Error ? reason.message : "Unable to create draft plan.");
+    } finally {
+      setSavingPlan(false);
+    }
+  }
+
+  const recommendationGroups = Object.values(
+    (recommendations ?? []).reduce<Record<number, EmployeeRecommendations>>((groups, item) => {
+      if (!groups[item.employee_id]) {
+        groups[item.employee_id] = {
+          employee_id: item.employee_id,
+          employee_code: item.employee_code,
+          employee_name: item.employee_name,
+          gaps: [],
+        };
+      }
+      groups[item.employee_id].gaps.push(item);
+      return groups;
+    }, {}),
+  );
   const positions = data?.position_analysis ?? [];
   const departments = data?.department_analysis ?? [];
   const summary = data?.summary;
@@ -192,7 +287,7 @@ export default function TNADashboard() {
             and identify areas that need attention.
           </p>
         </div>
-        <button className="tna-refresh" onClick={loadAnalysis} disabled={loading}>
+        <button className="tna-refresh" onClick={loadAnalysis} disabled={loading || recommendationsLoading || savingPlan || aiLoading}>
           {loading ? "Refreshing..." : "? Refresh data"}
         </button>
       </header>
@@ -201,10 +296,15 @@ export default function TNADashboard() {
         TNA basis
         <select
           value={frameworkVersionId}
+          disabled={loading || recommendationsLoading || savingPlan || aiLoading}
           onChange={(event) => {
+            setLoading(true);
             setFrameworkVersionId(event.target.value);
             setData(null);
             setInsights(null);
+            setAiError("");
+            setRecommendations(null);
+            setRecommendationsError("");
           }}
         >
           <option value="">Legacy requirements and assessments</option>
@@ -220,7 +320,7 @@ export default function TNADashboard() {
         <div className="tna-alert tna-alert-error">
           <strong>Unable to load analysis</strong>
           <span>{error}</span>
-          <button onClick={loadAnalysis}>Try again</button>
+          <button onClick={loadAnalysis} disabled={loading || savingPlan || aiLoading}>Try again</button>
         </div>
       )}
 
@@ -421,6 +521,76 @@ export default function TNADashboard() {
             </div>
           </section>
 
+          <section className="tna-section">
+            <div className="tna-section-heading">
+              <div>
+                <h2>Course recommendations</h2>
+                <p>Based on confirmed gaps and approved course mappings. Select suitable courses for one employee, then create a draft for review. No enrollment is created.</p>
+              </div>
+              <button className="tna-refresh" onClick={() => void loadRecommendations()} disabled={recommendationsLoading || loading || savingPlan}>
+                {recommendationsLoading ? "Finding courses..." : "Find courses"}
+              </button>
+            </div>
+            {recommendationsError && <div className="tna-alert tna-alert-error" role="alert">{recommendationsError}</div>}
+            {createdPlanId !== null && (
+              <p role="status">Draft plan created. <Link href={`/training-plans?plan_id=${createdPlanId}`}>Review plan #{createdPlanId}</Link></p>
+            )}
+            {recommendations && recommendationsStatus !== "complete" && (
+              <p>Analysis is incomplete or has no employee data. Missing requirements, assessments, or level definitions may prevent recommendations.</p>
+            )}
+            {recommendations && recommendations.length === 0 && (
+              <p>No confirmed gaps found. Missing requirements or assessments may still need review.</p>
+            )}
+            {recommendations && recommendations.length > 0 && (
+              recommendationGroups.map((employee) => (
+                <div className="tna-table-wrap" key={employee.employee_id}>
+                  <h3>{employee.employee_name} · {employee.employee_code}</h3>
+                  <table className="tna-table">
+                    <thead><tr><th>Skill gap</th><th>Approved courses</th></tr></thead>
+                    <tbody>
+                      {employee.gaps.map((item, index) => (
+                        <tr key={`${item.skill_name}-${index}`}>
+                          <td>{item.skill_name}</td>
+                          <td>{item.courses.length ? item.courses.map((course) => (
+                            <div key={course.id}>
+                              <label>
+                                {canCreatePlan && (
+                                  <input
+                                    type="checkbox"
+                                    disabled={savingPlan}
+                                    checked={(selectedCourses[employee.employee_id] ?? []).includes(course.id)}
+                                    onChange={(event) => {
+                                      const checked = event.target.checked;
+                                      setSelectedCourses((current) => {
+                                        const selected = current[employee.employee_id] ?? [];
+                                        return {
+                                          ...current,
+                                          [employee.employee_id]: checked
+                                            ? [...selected, course.id]
+                                            : selected.filter((id) => id !== course.id),
+                                        };
+                                      });
+                                    }}
+                                  />
+                                )}
+                                {" "}{course.title}{course.provider ? ` — ${course.provider}` : ""} ({course.duration_hours} hours)
+                              </label>
+                            </div>
+                          )) : "No approved course mapping yet."}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {canCreatePlan && (
+                    <button className="tna-refresh" disabled={savingPlan || !(selectedCourses[employee.employee_id]?.length)} onClick={() => void createRecommendationPlan(employee.employee_id)}>
+                      {savingPlan ? "Saving..." : "Create draft plan"}
+                    </button>
+                  )}
+                </div>
+              ))
+            )}
+          </section>
+
           <section className="tna-ai-section">
             <div className="tna-ai-header">
               <div>
@@ -435,7 +605,7 @@ export default function TNADashboard() {
                 <button
                   className="tna-ai-button"
                   onClick={runAIAnalysis}
-                  disabled={aiLoading}
+                  disabled={aiLoading || loading}
                 >
                   {aiLoading ? "Analysing..." : "? Run AI analysis"}
                 </button>

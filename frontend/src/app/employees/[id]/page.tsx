@@ -15,6 +15,7 @@ type Employee = {
   department: string;
   manager_id: string | null;
   manager_internal_id: number | null;
+  reported_manager_name: string | null;
   employment_status: string;
   working_hours_per_week: string | number | null;
   learning_hours_per_week: string | number | null;
@@ -189,6 +190,7 @@ export default function EmployeeProfilePage() {
                   <Field label="Employment status" value={employee.employment_status} />
                   <Field label="Employment type" value={employee.employment_type} />
                   <Field label="Hire date" value={employee.hire_date} />
+                  <Field label="Manager name (informational)" value={employee.reported_manager_name} />
                   <Field label="Manager employee ID" value={employee.manager_id} />
                   <Field label="Manager database ID" value={employee.manager_internal_id} />
                   <Field label="Years of experience" value={employee.years_of_experience} />

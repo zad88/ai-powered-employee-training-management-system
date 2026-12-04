@@ -112,6 +112,7 @@ def generate_tna_insights(state: TNAAgentState) -> dict[str, Any]:
         assessments = summary["assessments_needed"]
         positions_missing = summary["positions_without_approved_requirements"]
         employees_missing = summary["employees_without_approved_requirements"]
+        incomplete_requirements = summary.get("incomplete_requirements", 0)
 
         findings = {
             "confirmed_gaps": {
@@ -131,6 +132,19 @@ def generate_tna_insights(state: TNAAgentState) -> dict[str, Any]:
             },
         }
         actions = {}
+        if incomplete_requirements:
+            findings["incomplete_definitions"] = {
+                "finding": "Some framework level definitions are incomplete.",
+                "evidence": (
+                    f"{incomplete_requirements} employee-skill comparison(s) "
+                    "need complete level definitions before a gap can be confirmed."
+                ),
+            }
+            actions["review_definitions"] = {
+                "action": "Complete and review the missing framework level definitions.",
+                "reason": findings["incomplete_definitions"]["evidence"],
+                "priority": "High",
+            }
         if positions_missing:
             actions["review_requirements"] = {
                 "action": "Review and approve missing position requirements.",

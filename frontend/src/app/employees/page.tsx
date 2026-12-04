@@ -15,6 +15,7 @@ type Employee = {
   department: string;
   manager_id: string | null;
   manager_internal_id: number | null;
+  reported_manager_name: string | null;
   employment_status: string;
   working_hours_per_week: string | number | null;
   learning_hours_per_week: string | number | null;
@@ -171,7 +172,7 @@ export default function EmployeesPage() {
             <div className="employee-stat">
               <span>Total employees</span>
               <strong>{loading ? "—" : employees.length.toLocaleString()}</strong>
-              <small>Returned by the employee API</small>
+              <small>In your visible directory</small>
             </div>
             <div className="employee-stat">
               <span>Active employees</span>
@@ -195,19 +196,22 @@ export default function EmployeesPage() {
               <div>
                 <h2>Employee directory</h2>
                 <p>Search and filter employee records.</p>
+                <p>Manager names shown are informational and do not grant access.</p>
               </div>
               <span className="read-only-label">READ ONLY</span>
             </div>
 
             <div className="employee-filters">
-              <div className="employee-search">
-                <span>⌕</span>
+              <label className="employee-search" htmlFor="employee-search">
+                <span aria-hidden="true">⌕</span>
                 <input
+                  id="employee-search"
+                  aria-label="Search employees"
                   value={search}
                   onChange={(e) => { setSearch(e.target.value); setPage(1); }}
                   placeholder="Search name, employee ID, email or job title..."
                 />
-              </div>
+              </label>
 
               <select
                 value={department}
@@ -240,7 +244,7 @@ export default function EmployeesPage() {
             )}
 
             {!loading && error && (
-              <div className="employee-error">
+              <div className="employee-error" role="alert">
                 <strong>Unable to load employees</strong>
                 <p>{error}</p>
                 <p>Check that the backend is running and the API is reachable.</p>
@@ -249,17 +253,18 @@ export default function EmployeesPage() {
 
             {!loading && !error && (
               <>
-                <div className="employee-table-wrap">
+                <div className="employee-table-wrap" role="region" aria-label="Employee directory table" tabIndex={0}>
                   <table className="employee-table">
                     <thead>
                       <tr>
-                        <th>EMPLOYEE</th>
-                        <th>EMPLOYEE ID</th>
-                        <th>JOB TITLE</th>
-                        <th>DEPARTMENT</th>
-                        <th>STATUS</th>
-                        <th>JOB LEVEL</th>
-                        <th></th>
+                        <th scope="col">EMPLOYEE</th>
+                        <th scope="col">EMPLOYEE ID</th>
+                        <th scope="col">JOB TITLE</th>
+                        <th scope="col">DEPARTMENT</th>
+                        <th scope="col">MANAGER</th>
+                        <th scope="col">STATUS</th>
+                        <th scope="col">JOB LEVEL</th>
+                        <th scope="col"><span className="employee-sr-only">Profile</span></th>
                       </tr>
                     </thead>
                     <tbody>
@@ -279,6 +284,7 @@ export default function EmployeesPage() {
                           <td className="employee-id">{employee.employee_id}</td>
                           <td>{employee.job_title}</td>
                           <td>{employee.department}</td>
+                          <td>{employee.reported_manager_name || "Not provided"}</td>
                           <td>
                             <span className={`employment-badge ${employee.employment_status.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}>
                               {employee.employment_status}
@@ -304,7 +310,7 @@ export default function EmployeesPage() {
                   )}
                 </div>
 
-                <div className="employee-pagination">
+                <nav className="employee-pagination" aria-label="Employee pages">
                   <span>
                     Showing {filtered.length === 0 ? 0 : (currentPage - 1) * PAGE_SIZE + 1}
                     {"–"}
@@ -321,7 +327,7 @@ export default function EmployeesPage() {
                       onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
                     >Next</button>
                   </div>
-                </div>
+                </nav>
               </>
             )}
           </section>

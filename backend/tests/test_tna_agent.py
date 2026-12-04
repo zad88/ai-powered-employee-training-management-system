@@ -5,6 +5,7 @@ import pytest
 
 from backend.app.agents.tna.context import prepare_safe_tna_context
 from backend.app.agents.tna.nodes import generate_tna_insights
+from backend.app.agents.orchestrator import training_orchestrator
 
 
 def _context():
@@ -80,3 +81,62 @@ def test_tna_agent_rejects_action_without_supporting_aggregate(monkeypatch):
     result = generate_tna_insights({"safe_context": context})
     assert result["status"] == "failed"
     assert "ai_insights" not in result
+
+
+def test_orchestrator_explains_incomplete_framework_definitions(monkeypatch):
+    prompts = []
+
+    def invoke(prompt):
+        prompts.append(prompt)
+        return SimpleNamespace(content=json.dumps({
+            "finding_ids": ["incomplete_definitions"],
+            "action_ids": ["review_definitions"],
+        }))
+
+    monkeypatch.setattr(
+        "backend.app.agents.tna.nodes.get_llm",
+        lambda: SimpleNamespace(invoke=invoke),
+    )
+    result = training_orchestrator.invoke({
+        "company_id": 1,
+        "tna_analysis": {
+            "summary": {
+                "active_employees": 1,
+                "analysis_status": "incomplete",
+                "incomplete_requirements": 2,
+            },
+            "employee_analysis": [{"employee_name": "Private Name"}],
+        },
+        "safe_context": {},
+        "ai_insights": {},
+        "status": "started",
+        "error": None,
+    })
+
+    assert result["status"] == "insights_generated"
+    insights = result["ai_insights"]
+    assert "2 employee-skill comparison(s)" in insights["key_findings"][0]["evidence"]
+    assert insights["recommended_actions"][0]["priority"] == "High"
+    assert any("zero confirmed gaps" in item for item in insights["data_limitations"])
+    assert any("incomplete required or assessed" in item for item in insights["data_limitations"])
+    assert "Private Name" not in prompts[0]
+
+
+def test_orchestrator_preserves_agent_failure(monkeypatch):
+    monkeypatch.setattr(
+        "backend.app.agents.tna.nodes.get_llm",
+        lambda: SimpleNamespace(invoke=lambda prompt: SimpleNamespace(content="invalid JSON")),
+    )
+    result = training_orchestrator.invoke({
+        "company_id": 1,
+        "tna_analysis": {"summary": {"analysis_status": "no_data"}},
+        "safe_context": {},
+        "ai_insights": {},
+        "status": "started",
+        "error": None,
+    })
+
+    assert result["status"] == "failed"
+    assert result["error"]
+    assert result["ai_insights"] == {}
+    assert any("No active employees" in item for item in result["safe_context"]["data_limitations"])

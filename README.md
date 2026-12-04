@@ -20,6 +20,8 @@ catalogue, training plans, execution tracking, and operational reports.
 - Suggest mappings between competencies and existing company courses. AI may
   propose a mapping for review; only approved mappings for active catalogue
   courses are used for recommendations. The system does not generate courses.
+- The course catalogue can filter the saved course category as Technical,
+  Soft Skills, or Other categories; it does not infer a type from course names.
 - Create draft training plans, add catalogue courses, and track plan approval
   and activation. Training execution uses course sessions, enrolments,
   attendance, course assessments, certificates, and feedback.
@@ -415,6 +417,18 @@ profile requirements.
 
 Framework TNA uses approved framework requirements and approved confirmed
 assessments. Missing assessments remain distinct from confirmed skill gaps.
+The AI analysis endpoint routes the existing TNA agent through the training
+orchestrator. A separate orchestrated, rule-based course recommendation step
+matches confirmed gaps to active courses using approved course-skill mappings;
+it requires no AI provider and does not create plans or enrollments. A course
+match is a candidate for human review, not a guarantee of proficiency. A Training
+Manager or an employee's Manager may select recommended courses and explicitly
+create a pending draft plan. The selected courses are checked again against
+current gaps and approved mappings before saving; the draft does not enroll
+anyone or automatically set dates or costs. Training
+execution and reporting agents are not yet implemented. Incomplete framework
+level definitions and missing data are reported as limitations, not as zero
+proficiency or proof of no training need.
 Competency-specific level definitions take precedence over a scale-level
 definition when checking completeness. The TNA and Reports pages allow users
 to select a published framework; their legacy option uses legacy requirements

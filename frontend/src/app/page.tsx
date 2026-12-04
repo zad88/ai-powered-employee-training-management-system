@@ -5,52 +5,118 @@ import Link from "next/link";
 
 const modules = [
   {
-    number: "01",
-    title: "Employee Management",
-    description: "Manage employee profiles, organizational information, roles and imported company data.",
-    stage: "Definition",
-    status: "Next to implement",
+    href: "/users",
+    title: "User Management",
+    description: "Manage company accounts and invitations.",
+    stage: "Administration",
     icon: "♙",
   },
   {
-    number: "03",
-    title: "Training Need Analysis",
-    description: "Identify employee skill gaps using roles, required skills, assessments and performance evidence.",
-    stage: "TNA",
-    status: "Next to implement",
-    icon: "⌕",
-  },
-  {
-    number: "04",
-    title: "Course Catalogue",
-    description: "Manage company courses, prerequisites, delivery methods and course-to-skill mappings.",
-    stage: "Planning",
-    status: "Next to implement",
-    icon: "▣",
-  },
-  {
-    number: "05",
-    title: "Training Planning",
-    description: "Generate proposed training plans, review recommendations and manage manager approvals.",
-    stage: "Planning",
-    status: "Next to implement",
+    href: "/imports",
+    title: "Employee Imports",
+    description: "Import employee data, review validation issues and manage corrections.",
+    stage: "Data Management",
     icon: "▤",
   },
   {
-    number: "06",
+    href: "/client-imports",
+    title: "Client Data Staging",
+    description: "Review client workbook data before promoting approved records.",
+    stage: "Data Management",
+    icon: "▤",
+  },
+  {
+    href: "/employees",
+    title: "Employee Management",
+    description: "View employee profiles and organizational information.",
+    stage: "Definition",
+    icon: "♙",
+  },
+  {
+    href: "/frameworks",
+    title: "Company Competency Framework",
+    description: "Manage company competencies, proficiency scales and framework requirements.",
+    stage: "Definition",
+    icon: "◇",
+  },
+  {
+    href: "/framework-assessments",
+    title: "Framework Assessments",
+    description: "Review competency assessments and supporting evidence.",
+    stage: "Skills Development",
+    icon: "◇",
+  },
+  {
+    href: "/assessments",
+    title: "Assessment & Evidence Management",
+    description: "Record and review skill assessments and evidence.",
+    stage: "Skills Development",
+    icon: "◇",
+  },
+  {
+    href: "/job-requirements",
+    title: "Job Requirements",
+    description: "Define required skills for job positions and review approvals.",
+    stage: "Definition",
+    icon: "◇",
+  },
+  {
+    href: "/tna",
+    title: "Training Need Analysis",
+    description: "Review confirmed skill gaps and course recommendations.",
+    stage: "TNA",
+    icon: "⌕",
+  },
+  {
+    href: "/courses",
+    title: "Course Catalogue",
+    description: "Manage company courses, prerequisites and delivery methods.",
+    stage: "Planning",
+    icon: "▣",
+  },
+  {
+    href: "/training-plans",
+    title: "Training Planning",
+    description: "Create and review draft training plans and approvals.",
+    stage: "Planning",
+    icon: "▤",
+  },
+  {
+    href: "/training-execution",
     title: "Training Execution",
-    description: "Manage sessions, enrolments, attendance, completion and employee feedback.",
+    description: "Track sessions, enrolments, attendance, completion and feedback.",
     stage: "Execution",
-    status: "Next to implement",
     icon: "▷",
   },
   {
-    number: "07",
+    href: "/reports",
     title: "Reporting & Insights",
-    description: "Monitor training progress, skill development, completion and organizational insights.",
+    description: "Review summaries of training needs, plans and progress.",
     stage: "Reporting",
-    status: "Next to implement",
     icon: "▥",
+  },
+];
+
+const agents = [
+  {
+    title: "Training Needs Analysis",
+    status: "Implemented",
+    description: "Rule-based gap analysis with optional AI insights. AI requires a configured provider.",
+  },
+  {
+    title: "Course Recommendations & Planning",
+    status: "Implemented",
+    description: "Rule-based recommendations and manager-selected draft plans; no automatic enrolment.",
+  },
+  {
+    title: "Training Execution Agent",
+    status: "Planned",
+    description: "The execution page is available, but its agent has not been implemented.",
+  },
+  {
+    title: "Reporting Agent",
+    status: "Planned",
+    description: "The reports page is available, but its agent has not been implemented.",
   },
 ];
 
@@ -162,90 +228,43 @@ export default function Dashboard() {
             ))}
           </section>
 
+          <div className="section-heading dashboard-section-heading">
+            <div>
+              <h2>Agent workflows</h2>
+              <p>Steps are started separately and require human review. Reliable results depend on reviewed company data.</p>
+            </div>
+          </div>
+          <section className="module-grid" aria-label="Agent workflows">
+            {agents.map((agent) => (
+              <article className="module-card" key={agent.title}>
+                <span className={`module-status${agent.status === "Implemented" ? " available-status" : ""}`}>
+                  {agent.status}
+                </span>
+                <h3>{agent.title}</h3>
+                <p>{agent.description}</p>
+              </article>
+            ))}
+          </section>
+
           <div className="section-heading dashboard-section-heading module-heading">
             <div>
               <h2>System modules</h2>
-              <p>Access the available workspace and explore the planned modules.</p>
+              <p>Open the available workspace pages.</p>
             </div>
           </div>
 
           <section className="module-grid">
-            <Link href="/users" className="module-card available-module">
-              <div className="module-card-top">
-                <span className="module-icon">♙</span>
-                <span className="module-status available-status">Available</span>
-              </div>
-              <div className="module-stage">ADMINISTRATION</div>
-              <h3>User Management</h3>
-              <p>Manage company accounts and invitations.</p>
-              <div className="module-link">Open module →</div>
-            </Link>
-            <a href="/imports" className="module-card available-module">
-              <div className="module-card-top">
-                <span className="module-icon">▤</span>
-                <span className="module-status available-status">Available</span>
-              </div>
-              <div className="module-stage">DATA MANAGEMENT</div>
-              <h3>Employee Imports</h3>
-              <p>Import company employee data, review validation issues and manage corrections.</p>
-              <div className="module-link">Open module →</div>
-            </a>
-
-            <a href="/frameworks" className="module-card available-module">
-              <div className="module-card-top">
-                <span className="module-icon">?</span>
-                <span className="module-status available-status">Available</span>
-              </div>
-              <div className="module-stage">DEFINITION</div>
-              <h3>Company Competency Framework</h3>
-              <p>Manage versioned company competencies, proficiency scales and framework requirements.</p>
-              <div className="module-link">Open module ?</div>
-            </a>
-
-            <a href="/assessments" className="module-card available-module">
-              <div className="module-card-top">
-                <span className="module-icon">?</span>
-                <span className="module-status available-status">Available</span>
-              </div>
-              <div className="module-stage">SKILLS DEVELOPMENT</div>
-              <h3>Assessment &amp; Evidence Management</h3>
-              <p>Record employee skill assessments, review supporting evidence and approve or reject proficiency records.</p>
-              <div className="module-link">Open module ?</div>
-            </a>
-
-            <a href="/job-requirements" className="module-card available-module">
-              <div className="module-card-top">
-                <span className="module-icon">◇</span>
-                <span className="module-status available-status">Available</span>
-              </div>
-              <div className="module-stage">DEFINITION</div>
-              <h3>Job Requirements</h3>
-              <p>Define required skills for each job position and review pending approvals.</p>
-              <div className="module-link">Open module →</div>
-            </a>
-
-            <a href="/tna" className="module-card available-module">
-              <div className="module-card-top">
-                <span className="module-icon">⌕</span>
-                <span className="module-status available-status">Available</span>
-              </div>
-              <div className="module-stage">TRAINING NEED ANALYSIS</div>
-              <h3>Training Needs Analysis</h3>
-              <p>Analyse employee skills, identify confirmed skill gaps and review training needs.</p>
-              <div className="module-link">Open module →</div>
-            </a>
-
             {modules.map((module) => (
-              <article className="module-card" key={module.number}>
+              <Link href={module.href} className="module-card available-module" key={module.href}>
                 <div className="module-card-top">
                   <span className="module-icon">{module.icon}</span>
-                  <span className="module-status">{module.status}</span>
+                  <span className="module-status available-status">Available</span>
                 </div>
                 <div className="module-stage">{module.stage.toUpperCase()}</div>
                 <h3>{module.title}</h3>
                 <p>{module.description}</p>
-                <div className="module-number">MODULE {module.number}</div>
-              </article>
+                <div className="module-link">Open module →</div>
+              </Link>
             ))}
           </section>
 
@@ -262,22 +281,22 @@ const roleModules: Record<string, { title: string; description: string; href?: s
   Director: [
     { title: "Organizational overview", description: "Review company training needs.", href: "/tna" },
     { title: "Pending approvals", description: "Review job requirements and assessments.", href: "/job-requirements" },
-    { title: "Department training progress", description: "A dedicated progress dashboard is not available yet." },
-    { title: "Training reports", description: "A dedicated reporting page is not available yet." },
+    { title: "Department training progress", description: "Review department training summaries.", href: "/reports" },
+    { title: "Training reports", description: "View training needs and progress reports.", href: "/reports" },
   ],
   Manager: [
     { title: "Team overview", description: "View your direct reports.", href: "/employees" },
     { title: "Team skills", description: "Review team skills and evidence.", href: "/employee-skills" },
     { title: "Team training needs", description: "Review your team's training needs.", href: "/tna" },
-    { title: "Team training progress", description: "A dedicated progress dashboard is not available yet." },
+    { title: "Team training progress", description: "View available team training reports.", href: "/reports" },
     { title: "Manager actions", description: "Review team assessments.", href: "/assessments" },
   ],
   Employee: [
     { title: "My profile", description: "View your employee profile.", href: "/employees" },
     { title: "My skills", description: "Review your skills and requirements.", href: "/employee-skills" },
     { title: "My assessments", description: "View and submit assessments.", href: "/assessments" },
-    { title: "My assigned training", description: "A dedicated training page is not available yet." },
-    { title: "My progress and feedback", description: "A dedicated progress page is not available yet." },
+    { title: "My assigned training", description: "View available training records.", href: "/training-execution" },
+    { title: "My progress and feedback", description: "Review training progress and submit feedback.", href: "/training-execution" },
   ],
 };
 

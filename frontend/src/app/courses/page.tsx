@@ -85,6 +85,7 @@ export default function CoursesPage() {
   const [form, setForm] = useState<CourseForm>(emptyForm);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("all");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -195,13 +196,19 @@ export default function CoursesPage() {
 
   const filteredCourses = courses.filter((course) => {
     const query = search.trim().toLocaleLowerCase();
-    return !query || [
+    const category = course.course_category.trim().toLowerCase();
+    const matchesCategory = categoryFilter === "all" ||
+      (categoryFilter === "other"
+        ? category !== "technical" && category !== "soft skills"
+        : category === categoryFilter);
+    const matchesSearch = !query || [
       course.course_title,
       course.course_id,
       course.course_category,
       course.course_provider ?? "",
       course.trainer_names ?? "",
     ].some((value) => value.toLocaleLowerCase().includes(query));
+    return matchesCategory && matchesSearch;
   });
 
   return (
@@ -252,8 +259,17 @@ export default function CoursesPage() {
           <div>
             <h2>Course catalogue</h2>
             <p>{filteredCourses.length} of {courses.length} records · inactive courses are shown for traceability</p>
+            <p>Skill type uses the course&apos;s saved category.</p>
           </div>
-          <input type="search" placeholder="Search title, provider, trainer, category..." value={search} onChange={(event) => setSearch(event.target.value)} />
+          <div className="client-import-actions">
+            <input type="search" aria-label="Search courses" placeholder="Search title, provider, trainer, category..." value={search} onChange={(event) => setSearch(event.target.value)} />
+            <select aria-label="Filter by skill type" value={categoryFilter} onChange={(event) => setCategoryFilter(event.target.value)}>
+              <option value="all">All skill types</option>
+              <option value="technical">Technical</option>
+              <option value="soft skills">Soft skills</option>
+              <option value="other">Other categories</option>
+            </select>
+          </div>
         </div>
         {loading && <p className="framework-message">Loading courses...</p>}
         {!loading && filteredCourses.map((course) => (
@@ -287,7 +303,7 @@ export default function CoursesPage() {
           </article>
         ))}
         {!loading && filteredCourses.length === 0 && (
-          <p className="framework-message">No courses match this search.</p>
+          <p className="framework-message">No courses match these filters.</p>
         )}
       </section>
     </main>

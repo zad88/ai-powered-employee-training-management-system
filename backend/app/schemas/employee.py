@@ -76,4 +76,5 @@ class EmployeeResponse(EmployeeBase):
     id: int
     company_id: int
     manager_internal_id: int | None = None
+    reported_manager_name: str | None = None
     is_active: bool

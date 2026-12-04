@@ -14,8 +14,13 @@ from backend.app.api.dependencies import (
 
 from backend.app.db.training_plan import TrainingPlan
 from backend.app.db.employee import Employee
+from backend.app.db.plan_course import PlanCourse
+from backend.app.agents.orchestrator import planning_orchestrator
+from backend.app.agents.training_planning import RecommendationChangedError
+from backend.app.api.tna import get_tna_course_recommendations
 
 from backend.app.schemas.training_plan import (
+    RecommendationPlanCreate,
     TrainingPlanCreate,
     TrainingPlanUpdate,
     TrainingPlanApproval,
@@ -65,6 +70,47 @@ def create_training_plan(
     db.refresh(new_plan)
 
     return new_plan
+
+
+@router.post("/from-recommendations", response_model=TrainingPlanResponse, status_code=201)
+def create_plan_from_recommendations(
+    company_id: int,
+    plan_data: RecommendationPlanCreate,
+    context: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    ensure_employee_access(context, db, plan_data.employee_id)
+    result = get_tna_course_recommendations(
+        company_id, plan_data.framework_version_id, context, db,
+    )
+    try:
+        draft = planning_orchestrator.invoke({
+            "recommendations": result["recommendations"],
+            "employee_id": plan_data.employee_id,
+            "course_ids": plan_data.course_ids,
+            "draft_courses": [],
+        })
+    except RecommendationChangedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    creator = get_membership_employee(context, db, required=False)
+    plan = TrainingPlan(
+        company_id=company_id,
+        employee_id=plan_data.employee_id,
+        created_by=creator.id if creator else None,
+        created_by_user_id=context.user.user_id,
+        plan_status="Draft",
+        approval_status="Pending",
+    )
+    db.add(plan)
+    db.flush()
+    db.add_all([
+        PlanCourse(plan_id=plan.plan_id, priority="Medium", **course)
+        for course in draft["draft_courses"]
+    ])
+    db.commit()
+    db.refresh(plan)
+    return plan
 
 
 # 2. GET TRAINING PLANS

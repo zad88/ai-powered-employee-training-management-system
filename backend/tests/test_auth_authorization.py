@@ -58,6 +58,7 @@ from backend.app.db.auth_models import User, UserCompanyRole
 from backend.app.db.base import Base
 from backend.app.db.company import Company
 from backend.app.db.course import Course
+from backend.app.db.course_skill import CourseSkill
 from backend.app.db.course_session import CourseSession
 from backend.app.db.employee import Employee
 from backend.app.db.enrollment import Enrollment
@@ -537,6 +538,44 @@ def test_employee_listing_is_limited_by_role(authorization_env, role_user_id, al
 
     assert response.status_code == 200
     assert {employee["id"] for employee in response.json()} == allowed_ids
+
+
+def test_reported_manager_name_does_not_grant_employee_access(authorization_env):
+    client, test_session = authorization_env
+    with test_session() as db:
+        db.get(Employee, 13).reported_manager_name = "Employee MGR"
+        db.commit()
+
+    manager_response = client.get("/employees/?company_id=1", headers=_headers(3))
+    assert {employee["id"] for employee in manager_response.json()} == {12}
+    assert client.get("/employees/13?company_id=1", headers=_headers(3)).status_code == 404
+    response = client.get("/employees/13?company_id=1", headers=_headers(1))
+    assert response.status_code == 200
+    assert response.json()["reported_manager_name"] == "Employee MGR"
+    assert response.json()["manager_internal_id"] is None
+
+
+def test_reported_manager_name_migration_handles_existing_compatible_column(monkeypatch):
+    migration = import_module("backend.migrations.versions.a3e7d4b8c910_add_reported_manager_name")
+    engine = create_engine("sqlite://")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE employees (id INTEGER PRIMARY KEY)"))
+        monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(conn)))
+        migration.upgrade()
+        migration.upgrade()
+        column = next(
+            item for item in inspect(conn).get_columns("employees")
+            if item["name"] == "reported_manager_name"
+        )
+        assert column["nullable"]
+        assert column["type"].length == 150
+        migration.downgrade()
+        assert "reported_manager_name" not in {
+            item["name"] for item in inspect(conn).get_columns("employees")
+        }
+        conn.execute(text("ALTER TABLE employees ADD COLUMN reported_manager_name VARCHAR(10)"))
+        with pytest.raises(RuntimeError, match="incompatible definition"):
+            migration.upgrade()
 
 
 def test_business_endpoint_requires_authentication(authorization_env):
@@ -1910,6 +1949,26 @@ def test_tna_ai_endpoint_rejects_unsupported_claims(authorization_env, monkeypat
     assert "Employee is unskilled" not in result["error"]
 
 
+def test_tna_ai_endpoint_returns_orchestrated_insights(authorization_env, monkeypatch):
+    client, _ = authorization_env
+    monkeypatch.setattr(
+        "backend.app.agents.tna.nodes.get_llm",
+        lambda: SimpleNamespace(invoke=lambda prompt: SimpleNamespace(
+            content='{"finding_ids":["assessment_coverage"],"action_ids":[]}'
+        )),
+    )
+    response = client.post("/tna/ai-analysis?company_id=1", headers=_headers(1))
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "insights_generated"
+    assert result["error"] is None
+    assert result["ai_insights"]["key_findings"][0]["finding"].startswith(
+        "Assessment evidence coverage"
+    )
+    assert result["rule_based_analysis"]["company_id"] == 1
+
+
 def test_versioned_framework_keeps_scales_and_topics_separate(authorization_env):
     client, _ = authorization_env
     headers = _headers(1)
@@ -2408,6 +2467,139 @@ def test_imported_profile_requirement_requires_mapping_and_approval_for_tna(
     assert employee["skills"][0]["gap_levels"] == 2
 
 
+def test_tna_course_recommendations_respect_evidence_mappings_and_scope(
+    authorization_env,
+):
+    client, test_session = authorization_env
+    path = "/tna/course-recommendations?company_id=1"
+    with test_session() as db:
+        db.get(JobSkill, 1).approval_status = "Approved"
+        db.get(JobSkill, 2).approval_status = "Approved"
+        db.add(CourseSkill(
+            company_id=1, course_id=1, skill_id=1, approval_status="Approved",
+        ))
+        db.commit()
+        original_counts = (db.query(TrainingPlan).count(), db.query(Enrollment).count())
+
+    missing = client.get(path, headers=_headers(1))
+    assert missing.status_code == 200
+    assert missing.json()["analysis_status"] == "incomplete"
+    assert missing.json()["recommendations"] == []
+
+    with test_session() as db:
+        db.get(SkillAssessment, 1).evidence_status = "Approved"
+        db.add(SkillAssessment(
+            company_id=1, employee_id=13, skill_id=1,
+            proficiency_level=1, assessment_source="Manager Assessment",
+            evidence_quality="High", assessment_date=date.today(),
+            evidence_status="Approved",
+        ))
+        for course_id, active, status in (
+            (3, True, "Pending"), (4, True, "Rejected"), (5, False, "Approved"),
+        ):
+            db.add(Course(
+                id=course_id, company_id=1, course_id=f"C{course_id}",
+                course_title=f"Course {course_id}", course_category="Technical",
+                course_duration_hours=2, delivery_mode="Online", is_active=active,
+                has_assessment=False, provides_certificate=False, assessment_type="None",
+            ))
+            db.add(CourseSkill(
+                company_id=1, course_id=course_id, skill_id=1,
+                approval_status=status,
+            ))
+        db.add(CourseSkill(
+            company_id=1, course_id=2, skill_id=1, approval_status="Approved",
+        ))
+        db.commit()
+
+    response = client.get(path, headers=_headers(1))
+    assert response.status_code == 200
+    recommendations = response.json()["recommendations"]
+    assert {item["employee_id"] for item in recommendations} == {12, 13}
+    assert all([course["id"] for course in item["courses"]] == [1]
+               for item in recommendations)
+    for user_id in (3, 4):
+        scoped = client.get(path, headers=_headers(user_id))
+        assert scoped.status_code == 200
+        assert [item["employee_id"] for item in scoped.json()["recommendations"]] == [12]
+    assert client.get(
+        "/tna/course-recommendations?company_id=2", headers=_headers(1, 2)
+    ).status_code == 403
+
+    with test_session() as db:
+        db.query(CourseSkill).filter_by(company_id=1, course_id=1).one().approval_status = "Rejected"
+        db.commit()
+    unmatched = client.get(path, headers=_headers(1)).json()["recommendations"]
+    assert len(unmatched) == 2
+    assert all(not item["courses"] for item in unmatched)
+    with test_session() as db:
+        assert (db.query(TrainingPlan).count(), db.query(Enrollment).count()) == original_counts
+
+
+def test_create_draft_from_manually_selected_recommendations(authorization_env):
+    client, test_session = authorization_env
+    with test_session() as db:
+        db.get(JobSkill, 1).approval_status = "Approved"
+        db.get(SkillAssessment, 1).evidence_status = "Approved"
+        db.add_all([
+            Course(
+                id=3, company_id=1, course_id="C3", course_title="Another Course",
+                course_category="Technical", course_duration_hours=3,
+                delivery_mode="Online", is_active=True, has_assessment=False,
+                provides_certificate=False, assessment_type="None",
+            ),
+            CourseSkill(company_id=1, course_id=1, skill_id=1, approval_status="Approved"),
+            CourseSkill(company_id=1, course_id=3, skill_id=1, approval_status="Approved"),
+        ])
+        db.commit()
+        original_plan_count = db.query(TrainingPlan).count()
+        original_enrollment_count = db.query(Enrollment).count()
+
+    path = "/training-plans/from-recommendations?company_id=1"
+    payload = {"employee_id": 12, "course_ids": [3]}
+    for user_id in (2, 4):
+        assert client.post(path, json=payload, headers=_headers(user_id)).status_code == 403
+    assert client.post(
+        path, json={"employee_id": 13, "course_ids": [3]}, headers=_headers(3)
+    ).status_code == 404
+    assert client.post(
+        path, json={"employee_id": 12, "course_ids": [1, 1]}, headers=_headers(1)
+    ).status_code == 422
+    assert client.post(
+        path, json={"employee_id": 12, "course_ids": []}, headers=_headers(1)
+    ).status_code == 422
+    assert client.post(
+        path, json={"employee_id": 12, "course_ids": [1, 2]}, headers=_headers(1)
+    ).status_code == 409
+    with test_session() as db:
+        assert db.query(TrainingPlan).count() == original_plan_count
+
+    created = client.post(path, json=payload, headers=_headers(3))
+    assert created.status_code == 201
+    plan_id = created.json()["plan_id"]
+    assert created.json()["plan_status"] == "Draft"
+    assert created.json()["approval_status"] == "Pending"
+    with test_session() as db:
+        plan = db.get(TrainingPlan, plan_id)
+        assert plan.employee_id == 12
+        assert plan.created_by_user_id == 3
+        assert plan.plan_start_date is None
+        assert plan.target_completion_date is None
+        assert plan.estimated_total_cost is None
+        items = db.query(PlanCourse).filter_by(plan_id=plan_id).all()
+        assert [(item.course_id, item.sequence_order) for item in items] == [(3, 1)]
+        assert "Python" in items[0].recommendation_reason
+        assert db.query(Enrollment).count() == original_enrollment_count
+        db.query(CourseSkill).filter_by(company_id=1, course_id=3).one().approval_status = "Rejected"
+        db.commit()
+
+    stale = client.post(path, json=payload, headers=_headers(1))
+    assert stale.status_code == 409
+    assert "Refresh recommendations" in stale.json()["detail"]
+    with test_session() as db:
+        assert db.query(TrainingPlan).count() == original_plan_count + 1
+
+
 def test_framework_tna_uses_only_approved_framework_levels(
     authorization_env,
     monkeypatch,
@@ -2419,6 +2611,10 @@ def test_framework_tna_uses_only_approved_framework_levels(
         json={"framework_name": "TNA Framework", "version_label": "1"},
         headers=headers,
     ).json()["id"]
+    assert client.get(
+        f"/tna/course-recommendations?company_id=1&framework_version_id={framework_id}",
+        headers=headers,
+    ).status_code == 409
     scale_id = client.post(
         f"/competency-frameworks/{framework_id}/scales",
         json={"scale_kind": "Technical", "scale_name": "L0-L4"},
@@ -2554,6 +2750,12 @@ def test_framework_tna_uses_only_approved_framework_levels(
         if item["employee_id"] == 12
     )
     assert employee_result["skills"][0]["status"] == "Assessment Needed"
+    initial_recommendations = client.get(
+        f"/tna/course-recommendations?company_id=1&framework_version_id={framework_id}",
+        headers=headers,
+    )
+    assert initial_recommendations.status_code == 200
+    assert initial_recommendations.json()["recommendations"] == []
     assert initial.json()["summary"]["assessments_needed"] == 5
     tracked_employee = next(
         item for item in initial.json()["employee_analysis"]
@@ -2577,6 +2779,10 @@ def test_framework_tna_uses_only_approved_framework_levels(
             assessment_date=date.today(),
             evidence_status="Approved",
         ))
+        db.add(CourseSkill(
+            company_id=1, course_id=1, competency_id=competency_id,
+            competency_level_id=levels["L2"]["id"], approval_status="Approved",
+        ))
         db.commit()
     evaluated = client.get(
         f"/tna/?company_id=1&framework_version_id={framework_id}",
@@ -2592,6 +2798,25 @@ def test_framework_tna_uses_only_approved_framework_levels(
     assert result["gap_points"] == 4
     assert result["category"] == "Core"
     assert evaluated.json()["summary"]["assessments_needed"] == 4
+    framework_recommendations = client.get(
+        f"/tna/course-recommendations?company_id=1&framework_version_id={framework_id}",
+        headers=headers,
+    )
+    assert framework_recommendations.status_code == 200
+    assert [
+        (item["employee_id"], item["skill_name"], [course["id"] for course in item["courses"]])
+        for item in framework_recommendations.json()["recommendations"]
+    ] == [(12, "Embedded Software", [1])]
+    framework_plan = client.post(
+        "/training-plans/from-recommendations?company_id=1",
+        json={"employee_id": 12, "framework_version_id": framework_id, "course_ids": [1]},
+        headers=_headers(1),
+    )
+    assert framework_plan.status_code == 201
+    with test_session() as db:
+        items = db.query(PlanCourse).filter_by(plan_id=framework_plan.json()["plan_id"]).all()
+        assert len(items) == 1
+        assert "Embedded Software" in items[0].recommendation_reason
 
     from backend.app.db.competency_framework import (
         CompetencyLevel,
@@ -2636,6 +2861,15 @@ def test_framework_tna_uses_only_approved_framework_levels(
         if item["employee_id"] == 12
     )
     assert employee_result["skills"][0]["status"] == "Requirement Definition Incomplete"
+    assert client.get(
+        f"/tna/course-recommendations?company_id=1&framework_version_id={framework_id}",
+        headers=headers,
+    ).json()["recommendations"] == []
+    assert client.post(
+        "/training-plans/from-recommendations?company_id=1",
+        json={"employee_id": 12, "framework_version_id": framework_id, "course_ids": [1]},
+        headers=_headers(1),
+    ).status_code == 409
 
     with test_session() as db:
         db.query(CompetencyLevelDefinition).filter_by(

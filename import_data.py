@@ -16,6 +16,7 @@ import sys
 import logging
 import argparse
 import decimal
+import hashlib
 from datetime import datetime, date
 from decimal import Decimal
 from pathlib import Path
@@ -84,6 +85,11 @@ class ExcelDataImporter:
         try:
             df = pd.read_excel(excel_file, sheet_name='Catalog')
             self.log(logging.INFO, f"Found {len(df)} courses in Catalog sheet")
+            existing_course_ids = {
+                course_id for (course_id,) in self.session.query(Course.course_id).filter(
+                    Course.company_id == self.company_id
+                ).all()
+            }
             
             for idx, row in df.iterrows():
                 try:
@@ -91,13 +97,7 @@ class ExcelDataImporter:
                     if not course_name or course_name.lower() == 'nan':
                         continue
                     
-                    # Check if course already exists
-                    existing = self.session.query(Course).filter(
-                        Course.company_id == self.company_id,
-                        Course.course_id == course_name
-                    ).first()
-                    
-                    if existing:
+                    if course_name in existing_course_ids:
                         self.log(logging.DEBUG, f"Course '{course_name}' already exists, skipping")
                         continue
                     
@@ -119,6 +119,7 @@ class ExcelDataImporter:
                     )
                     
                     self.session.add(course)
+                    existing_course_ids.add(course_name)
                     self.stats['courses'] += 1
                     
                 except Exception as e:
@@ -126,7 +127,7 @@ class ExcelDataImporter:
                     continue
             
             self.session.commit()
-            self.log(logging.INFO, f"✓ Successfully imported {self.stats['courses']} courses")
+            self.log(logging.INFO, f"Successfully imported {self.stats['courses']} courses")
             
         except Exception as e:
             self.log_error(f"PHASE 1 FAILED: {str(e)}")
@@ -214,7 +215,7 @@ class ExcelDataImporter:
                     continue
             
             self.session.commit()
-            self.log(logging.INFO, f"✓ Successfully imported {self.stats['skills']} skills")
+            self.log(logging.INFO, f"Successfully imported {self.stats['skills']} skills")
             
         except Exception as e:
             self.log_error(f"PHASE 2 FAILED: {str(e)}")
@@ -232,8 +233,6 @@ class ExcelDataImporter:
         try:
             df = pd.read_excel(excel_file, sheet_name='Reporting')
             self.log(logging.INFO, f"Found {len(df)} employee records in Reporting sheet")
-            
-            manager_cache = {}  # Cache manager_id by name
             
             for idx, row in df.iterrows():
                 try:
@@ -255,28 +254,25 @@ class ExcelDataImporter:
                         self.log(logging.DEBUG, f"Employee '{full_name}' ({employee_id}) already exists, skipping")
                         continue
                     
-                    # Resolve manager_id
-                    manager_name = str(row.get('Column3', '')).strip() or str(row.get('Manager', '')).strip()
-                    manager_id = None
-                    if manager_name and manager_name.lower() not in ['nan', 'column3', 'manager']:
-                        if manager_name not in manager_cache:
-                            # Try to find manager by name
-                            manager = self.session.query(Employee).filter(
-                                Employee.company_id == self.company_id,
-                                Employee.full_name == manager_name
-                            ).first()
-                            manager_cache[manager_name] = manager.id if manager else None
-                        manager_id = manager_cache.get(manager_name)
+                    manager_value = row.get('Column3', row.get('Manager'))
+                    manager_name = (
+                        str(manager_value).strip()
+                        if pd.notna(manager_value) else None
+                    )
+                    if not manager_name or manager_name.lower() in ['column3', 'manager']:
+                        manager_name = None
+                    elif len(manager_name) > 150:
+                        raise ValueError("Manager name exceeds 150 characters")
                     
                     # Create new employee
                     employee = Employee(
                         company_id=self.company_id,
                         employee_id=employee_id,
                         full_name=full_name,
-                        email=f"{full_name.lower().replace(' ', '.')}@company.com",
+                        email=self._placeholder_email(employee_id),
                         job_title="Employee",  # Default, can be enhanced
                         department="General",  # Default
-                        manager_internal_id=manager_id,
+                        reported_manager_name=manager_name,
                         employment_status="Active",
                         hire_date=date.today(),
                         job_level="Individual Contributor",
@@ -291,7 +287,7 @@ class ExcelDataImporter:
                     continue
             
             self.session.commit()
-            self.log(logging.INFO, f"✓ Successfully imported {self.stats['employees']} employees")
+            self.log(logging.INFO, f"Successfully imported {self.stats['employees']} employees")
             
         except Exception as e:
             self.log_error(f"PHASE 3 FAILED: {str(e)}")
@@ -323,9 +319,9 @@ class ExcelDataImporter:
             assessment_count = 0
             for idx, employee in enumerate(employees):
                 try:
-                    # Assign 3-5 random skills to each employee
+                    # Assign up to 3-5 random skills to each employee
                     import random
-                    num_skills = random.randint(3, min(5, len(skills)))
+                    num_skills = random.randint(min(3, len(skills)), min(5, len(skills)))
                     assigned_skills = random.sample(skills, num_skills)
                     
                     for skill in assigned_skills:
@@ -340,12 +336,16 @@ class ExcelDataImporter:
                         
                         # Create assessment
                         assessment = SkillAssessment(
+                            company_id=self.company_id,
                             employee_id=employee.id,
                             skill_id=skill.skill_id,
-                            assessed_level=random.choice(["L1", "L2", "L3"]),
+                            proficiency_level=random.choice([1, 2, 3]),
+                            assessment_source="System Import",
                             assessment_date=date.today(),
-                            assessed_by="System Import",
-                            approval_status="Approved"
+                            assessed_by=None,
+                            evidence_quality="Low",
+                            evidence_status="Pending Review",
+                            assessor_comments="Generated sample assessment; requires review."
                         )
                         
                         self.session.add(assessment)
@@ -357,7 +357,7 @@ class ExcelDataImporter:
                     continue
             
             self.session.commit()
-            self.log(logging.INFO, f"✓ Created {self.stats['assessments']} sample skill assessments")
+            self.log(logging.INFO, f"Created {self.stats['assessments']} sample skill assessments")
             
         except Exception as e:
             self.log_error(f"PHASE 4 FAILED: {str(e)}")
@@ -365,6 +365,11 @@ class ExcelDataImporter:
             raise
             
     # ==================== HELPER METHODS ====================
+
+    @staticmethod
+    def _placeholder_email(employee_id):
+        digest = hashlib.sha256(employee_id.encode('utf-8')).hexdigest()
+        return f"imported-{digest}@example.com"
     
     def _safe_float(self, val):
         """Safely convert value to float."""
@@ -386,7 +391,7 @@ class ExcelDataImporter:
             
     # ==================== MAIN IMPORT ORCHESTRATION ====================
     
-    def run_import(self, training_catalog_file, skill_matrix_file, training_mgmt_file):
+    def run_import(self, training_catalog_file, skill_matrix_file, training_mgmt_file, sample_assessments=False):
         """Execute the complete import workflow."""
         try:
             self.log(logging.INFO, f"\n\n{'*'*70}")
@@ -402,7 +407,8 @@ class ExcelDataImporter:
             self.import_courses(training_catalog_file)
             self.import_skills(skill_matrix_file)
             self.import_employees(training_mgmt_file)
-            self.import_skill_assessments(skill_matrix_file)
+            if sample_assessments:
+                self.import_skill_assessments(skill_matrix_file)
             
             # Print summary
             self.log(logging.INFO, f"\n{'='*60}")
@@ -457,6 +463,11 @@ def main():
         default=r'C:\Users\ZAD MAHMOUD\Downloads\Training Management 2025 - Managers Only.xlsx',
         help='Path to Training Management Excel file'
     )
+    parser.add_argument(
+        '--sample-assessments',
+        action='store_true',
+        help='Generate synthetic pending-review assessments (not real employee evaluations)'
+    )
     
     args = parser.parse_args()
     
@@ -475,7 +486,8 @@ def main():
     success = importer.run_import(
         args.training_catalog,
         args.skill_matrix,
-        args.training_mgmt
+        args.training_mgmt,
+        sample_assessments=args.sample_assessments
     )
     
     sys.exit(0 if success else 1)

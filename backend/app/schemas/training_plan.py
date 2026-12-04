@@ -1,7 +1,21 @@
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+class RecommendationPlanCreate(BaseModel):
+    employee_id: int = Field(gt=0)
+    framework_version_id: int | None = Field(default=None, gt=0)
+    course_ids: list[Annotated[int, Field(gt=0)]] = Field(min_length=1)
+
+    @field_validator("course_ids")
+    @classmethod
+    def unique_courses(cls, course_ids: list[int]) -> list[int]:
+        if len(set(course_ids)) != len(course_ids):
+            raise ValueError("Select each course only once.")
+        return course_ids
 
 
 class TrainingPlanCreate(BaseModel):
