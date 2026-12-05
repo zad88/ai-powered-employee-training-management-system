@@ -6,6 +6,7 @@ import pytest
 from backend.app.agents.tna.context import prepare_safe_tna_context
 from backend.app.agents.tna.nodes import generate_tna_insights
 from backend.app.agents.orchestrator import training_orchestrator
+from backend.app.agents.course_recommendations import explain_recommendations
 
 
 def _context():
@@ -140,3 +141,53 @@ def test_orchestrator_preserves_agent_failure(monkeypatch):
     assert result["error"]
     assert result["ai_insights"] == {}
     assert any("No active employees" in item for item in result["safe_context"]["data_limitations"])
+
+
+def test_recommendation_guidance_sends_only_selected_course_and_skill_data(monkeypatch):
+    prompts = []
+    def invoke(prompt):
+        prompts.append(prompt)
+        return SimpleNamespace(content=json.dumps([
+            {"reference": "2", "explanation": "Review this match first."},
+            {"reference": "1", "explanation": "Review this match next."},
+        ]))
+    monkeypatch.setattr(
+        "backend.app.agents.course_recommendations.get_llm",
+        lambda: SimpleNamespace(invoke=invoke),
+    )
+    recommendations = [{
+        "employee_id": 55, "employee_code": "PRIVATE-ID",
+        "employee_name": "Private Name", "skill_name": "Example skill",
+        "courses": [
+            {"id": 101, "title": "Course A", "provider": "Private Provider", "duration_hours": 2},
+            {"id": 102, "title": "Course B", "provider": None, "duration_hours": 3},
+        ],
+    }]
+    result = explain_recommendations(recommendations, 55, [101, 102])
+    assert [item["course_id"] for item in result] == [102, 101]
+    assert "Example skill" in prompts[0] and "Course A" in prompts[0]
+    assert all(value not in prompts[0] for value in ("Private Name", "PRIVATE-ID", "Private Provider", "101", "102"))
+    assert result[0]["explanation"] == "Review this match first."
+
+
+@pytest.mark.parametrize("response", [
+    "not json",
+    '[{"reference":"1","explanation":"ok"},{"reference":"1","explanation":"duplicate"}]',
+    '[{"reference":"1","explanation":"ok"},{"reference":"3","explanation":"unknown"}]',
+    '[{"reference":"1","explanation":"ok"}]',
+    '[{"reference":"1","explanation":"ok"},{"reference":"2","explanation":""}]',
+])
+def test_recommendation_guidance_rejects_invalid_ai_output(monkeypatch, response):
+    monkeypatch.setattr(
+        "backend.app.agents.course_recommendations.get_llm",
+        lambda: SimpleNamespace(invoke=lambda prompt: SimpleNamespace(content=response)),
+    )
+    recommendations = [{
+        "employee_id": 1, "skill_name": "Skill",
+        "courses": [
+            {"id": 1, "title": "A", "duration_hours": 1},
+            {"id": 2, "title": "B", "duration_hours": 1},
+        ],
+    }]
+    with pytest.raises(ValueError):
+        explain_recommendations(recommendations, 1, [1, 2])

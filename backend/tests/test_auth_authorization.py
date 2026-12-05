@@ -2600,6 +2600,50 @@ def test_create_draft_from_manually_selected_recommendations(authorization_env):
         assert db.query(TrainingPlan).count() == original_plan_count + 1
 
 
+def test_ai_course_guidance_requires_current_scoped_recommendations(authorization_env, monkeypatch):
+    client, test_session = authorization_env
+    with test_session() as db:
+        db.get(JobSkill, 1).approval_status = "Approved"
+        db.get(SkillAssessment, 1).evidence_status = "Approved"
+        db.add(CourseSkill(
+            company_id=1, course_id=1, skill_id=1, approval_status="Approved",
+        ))
+        db.commit()
+        original_counts = (db.query(TrainingPlan).count(), db.query(Enrollment).count())
+
+    calls = []
+    def invoke(prompt):
+        calls.append(prompt)
+        return SimpleNamespace(content='[{"reference":"1","explanation":"Review this match."}]')
+    monkeypatch.setattr(
+        "backend.app.agents.course_recommendations.get_llm",
+        lambda: SimpleNamespace(invoke=invoke),
+    )
+    path = "/tna/course-recommendations/ai-guidance?company_id=1"
+    payload = {"employee_id": 12, "course_ids": [1]}
+    assert client.post(path, headers=_headers(4), json=payload).status_code == 403
+    assert client.post(path, headers=_headers(3), json={**payload, "employee_id": 13}).status_code == 404
+    assert client.post(path, headers=_headers(1), json={**payload, "course_ids": [2]}).status_code == 409
+    assert not calls
+    response = client.post(path, headers=_headers(3), json=payload)
+    assert response.status_code == 200
+    assert response.json()["guidance"][0]["course_id"] == 1
+    assert len(calls) == 1
+    with test_session() as db:
+        employee = db.get(Employee, 12)
+        assert employee.full_name not in calls[0]
+        assert employee.email not in calls[0]
+        assert employee.employee_id not in calls[0]
+        assert (db.query(TrainingPlan).count(), db.query(Enrollment).count()) == original_counts
+    monkeypatch.setattr(
+        "backend.app.agents.course_recommendations.get_llm",
+        lambda: SimpleNamespace(invoke=lambda prompt: SimpleNamespace(content="invalid")),
+    )
+    assert client.post(path, headers=_headers(3), json=payload).status_code == 502
+    with test_session() as db:
+        assert (db.query(TrainingPlan).count(), db.query(Enrollment).count()) == original_counts
+
+
 def test_framework_tna_uses_only_approved_framework_levels(
     authorization_env,
     monkeypatch,

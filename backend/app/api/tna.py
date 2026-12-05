@@ -1,9 +1,13 @@
-﻿from fastapi import APIRouter, Depends, HTTPException
+﻿import logging
+
+from fastapi import APIRouter, Depends, HTTPException
+from openai import OpenAIError
 from sqlalchemy.orm import Session
 
 from backend.app.api.dependencies import (
     AuthContext,
     allowed_employee_ids,
+    ensure_employee_access,
     get_auth_context,
     get_db,
 )
@@ -16,6 +20,8 @@ from backend.app.agents.orchestrator import (
     recommendation_orchestrator,
     training_orchestrator,
 )
+from backend.app.agents.course_recommendations import explain_recommendations
+from backend.app.schemas.training_plan import RecommendationPlanCreate
 from backend.app.services.course_recommendations import approved_course_mappings
 
 
@@ -23,6 +29,7 @@ router = APIRouter(
     prefix="/tna",
     tags=["Training Need Analysis"]
 )
+logger = logging.getLogger(__name__)
 
 
 @router.get("/")
@@ -107,6 +114,39 @@ def get_tna_course_recommendations(
         "analysis_status": analysis["summary"]["analysis_status"],
         "recommendations": result["recommendations"],
     }
+
+
+@router.post("/course-recommendations/ai-guidance")
+def get_recommendation_ai_guidance(
+    company_id: int,
+    selection: RecommendationPlanCreate,
+    context: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    ensure_employee_access(context, db, selection.employee_id)
+    if len(selection.course_ids) > 20:
+        raise HTTPException(422, "Select no more than 20 courses for AI guidance.")
+    result = get_tna_course_recommendations(
+        company_id, selection.framework_version_id, context, db,
+    )
+    current_ids = {
+        course["id"]
+        for item in result["recommendations"]
+        if item["employee_id"] == selection.employee_id
+        for course in item["courses"]
+    }
+    if not set(selection.course_ids).issubset(current_ids):
+        raise HTTPException(409, "A selected course is no longer recommended. Refresh recommendations.")
+    try:
+        guidance = explain_recommendations(
+            result["recommendations"], selection.employee_id, selection.course_ids,
+        )
+    except (ValueError, OpenAIError) as exc:
+        logger.warning("Recommendation AI guidance failed: %s", type(exc).__name__)
+        raise HTTPException(
+            502, "AI guidance is unavailable or returned an invalid response. Try again later.",
+        ) from exc
+    return {"guidance": guidance}
 
 
 @router.post("/ai-analysis")

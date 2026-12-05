@@ -106,7 +106,7 @@ const agents = [
   {
     title: "Course Recommendations & Planning",
     status: "Implemented",
-    description: "Rule-based recommendations and manager-selected draft plans; no automatic enrolment.",
+    description: "Rule-based recommendations, optional AI guidance and manager-selected draft plans; no automatic enrolment.",
   },
   {
     title: "Training Execution Agent",

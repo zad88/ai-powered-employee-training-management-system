@@ -32,8 +32,8 @@ catalogue, training plans, execution tracking, and operational reports.
 
 | Workflow | Status |
 | --- | --- |
-| Training needs analysis | Rule-based gap analysis and an optional AI insight workflow are implemented. The AI step requires a configured provider; live provider testing remains pending. |
-| Course recommendations and planning | Rule-based recommendations and manager-selected pending draft plans are implemented. No AI provider is required and no one is enrolled automatically. |
+| Training needs analysis | Rule-based gap analysis and an optional AI insight workflow are implemented. The AI step requires a configured provider; a successful live website run was reported. |
+| Course recommendations and planning | Rule-based recommendations and manager-selected pending draft plans are implemented. Optional AI guidance explains and suggests an order for selected recommended courses; it does not change or save the plan. |
 | Training execution agent | Not implemented. The application has pages for manually managing sessions, enrolments, attendance, and completion. |
 | Reporting agent | Not implemented. The Reports page provides operational summaries from available records. |
 
@@ -441,7 +441,14 @@ match is a candidate for human review, not a guarantee of proficiency. A Trainin
 Manager or an employee's Manager may select recommended courses and explicitly
 create a pending draft plan. The selected courses are checked again against
 current gaps and approved mappings before saving; the draft does not enroll
-anyone or automatically set dates or costs. Training
+anyone or automatically set dates or costs. Users can optionally select courses
+and request AI explanations and a suggested priority order before creating a
+plan. The server rechecks the selections against current recommendations and
+sends the AI provider skill names, course titles, durations and temporary
+references, not employee names, emails or IDs. These business details may be
+sensitive; obtain the appropriate approval before sending them. AI explanations
+may be inaccurate and do not change a plan, course order or approvals. The
+rule-based workflows remain available if AI is unavailable. Training
 execution and reporting agents are not yet implemented. Incomplete framework
 level definitions and missing data are reported as limitations, not as zero
 proficiency or proof of no training need.
@@ -558,8 +565,9 @@ downgrade/re-upgrade of `c9f8d2a17b40`. No configured database was used.
   verified client information before operational use.
 - Course records with matching titles and different details require human
   review; a matching title alone does not establish that records are duplicates.
-- Live AI provider testing remains pending; deterministic TNA, recommendations,
-  and draft planning do not require an AI provider.
+- A successful live website test of optional course guidance was reported;
+  deterministic TNA, recommendations, and draft planning do not require an AI
+  provider.
 - The Core-point promotion threshold and experience-overlap rules remain
   disabled because their interpretation is unconfirmed.
 - Some workbook rows are intentionally excluded or left for identity
